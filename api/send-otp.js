@@ -1,10 +1,10 @@
 const crypto = require('crypto');
 const nodemailer = require('nodemailer');
-const { initializeApp, getApps, cert } = require('firebase-admin/app');
-const { getAuth } = require('firebase-admin/auth');
+const { initializeApp, getApps, getApp, cert } = require('firebase-admin/app');
 const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 
 let firebaseInitError = null;
+let firebaseProjectId = 'sves-canoe-cuisine-app';
 
 if (!getApps().length) {
   try {
@@ -16,8 +16,12 @@ if (!getApps().length) {
     if (serviceAccount && typeof serviceAccount.private_key === 'string') {
       serviceAccount.private_key = serviceAccount.private_key.replace(/\\n/g, '\n');
     }
+    if (serviceAccount && serviceAccount.project_id) {
+      firebaseProjectId = serviceAccount.project_id;
+    }
     initializeApp({
-      credential: cert(serviceAccount)
+      credential: cert(serviceAccount),
+      projectId: firebaseProjectId
     });
   } catch (error) {
     firebaseInitError = error?.message || String(error);
@@ -65,6 +69,49 @@ async function getVerifiedTransporter() {
   });
   await transporter.verify();
   return { smtpUser, transporter };
+}
+
+async function callIdentityToolkit(endpoint, payload) {
+  const app = getApp();
+  const tokenInfo = await app.options.credential.getAccessToken();
+  const projectId = app.options.projectId || firebaseProjectId;
+  const response = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/projects/${projectId}${endpoint}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tokenInfo.access_token}`
+      },
+      body: JSON.stringify(payload)
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const msg = data?.error?.message || `Identity Toolkit ${endpoint} failed (${response.status})`;
+    const err = new Error(msg);
+    err.statusCode = response.status;
+    throw err;
+  }
+  return data;
+}
+
+async function lookupAuthUserByEmail(email) {
+  const data = await callIdentityToolkit('/accounts:lookup', { email: [email] });
+  const users = Array.isArray(data.users) ? data.users : [];
+  if (!users.length || !users[0]?.localId) {
+    const err = new Error('No registered account found for that @vishnu.edu.in email address.');
+    err.code = 'auth/user-not-found';
+    throw err;
+  }
+  return { uid: users[0].localId, email: users[0].email || email };
+}
+
+async function updateAuthUserPassword(uid, password) {
+  return callIdentityToolkit('/accounts:update', {
+    localId: uid,
+    password: String(password)
+  });
 }
 
 async function verifyTimedDoc(docRef, expectedEmail, expiredMessage) {
@@ -153,7 +200,7 @@ module.exports = async (req, res) => {
     if (action === 'forgot-request') {
       let userRecord;
       try {
-        userRecord = await getAuth().getUserByEmail(cleanEmail);
+        userRecord = await lookupAuthUserByEmail(cleanEmail);
       } catch (err) {
         if (err && err.code === 'auth/user-not-found') {
           return res.status(404).json({
@@ -259,7 +306,7 @@ module.exports = async (req, res) => {
         return res.status(400).json({ success: false, error: check.error });
       }
 
-      await getAuth().updateUser(check.record.uid, { password: String(newPassword) });
+      await updateAuthUserPassword(check.record.uid, newPassword);
       await resetDocRef.delete().catch(() => {});
 
       return res.status(200).json({
