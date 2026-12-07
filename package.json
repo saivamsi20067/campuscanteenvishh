@@ -2,11 +2,7 @@
   "name": "campus-canteen",
   "version": "1.0.0",
   "private": true,
-  "description": "Canoe and Cuisine — Sri Vishnu Educational Society campus canteen web app",
-  "main": "server.js",
-  "scripts": {
-    "start": "node server.js"
-  },
+  "description": "Canoe and Cuisine — Sri Vishnu Educational Society campus canteen backend API",
   "dependencies": {
     "firebase-admin": "^14.5.1",
     "nodemailer": "^10.6.4"

@@ -1,0 +1,16 @@
+# Ignore all frontend browser assets and Firebase configs so Vercel only builds api/
+app.js
+firebase-config.js
+data.js
+index.html
+styles.css
+assets/
+firebase.json
+firestore.rules
+firestore.indexes.json
+.firebaserc
+.firebase/
+.env
+.env.example
+.gitignore
+node_modules/
