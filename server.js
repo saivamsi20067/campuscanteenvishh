@@ -461,9 +461,20 @@ const MIME = {
   '.webp': 'image/webp'
 };
 
+const sendOtpHandler = require('./api/send-otp');
+const zuelpayInitiateHandler = require('./api/zuelpay-initiate');
+
 const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
   const urlPath = parsedUrl.pathname;
+
+  if (urlPath === '/api/send-otp') {
+    return sendOtpHandler(req, res);
+  }
+
+  if (urlPath === '/api/zuelpay-initiate') {
+    return zuelpayInitiateHandler(req, res);
+  }
 
   if (req.method === 'POST' && urlPath === '/api/send-registration-otp') {
     try {
@@ -494,7 +505,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === 'POST' && urlPath === '/api/zuelpay-initiate') {
+  if (req.method === 'POST' && urlPath === '/api/zuelpay-initiate-legacy') {
     try {
       const body = await readJsonBody(req);
       const orderId = String(body.orderId || '').trim();

@@ -315,10 +315,11 @@ async function handleWalletTopUp(amount = 500) {
   render();
 
   try {
-    const initiateRes = await fetch('/api/wallet-topup-initiate', {
+    const initiateRes = await fetch('/api/zuelpay-initiate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        action: 'wallet-initiate',
         uid,
         amount,
         campusId: state.user.campusId,
@@ -347,10 +348,11 @@ async function handleWalletTopUp(amount = 500) {
       stage: 'Verifying ZuelPay webhook & syncing Firestore balance...'
     });
 
-    const webhookRes = await fetch('/api/zuelpay-webhook', {
+    const webhookRes = await fetch('/api/zuelpay-initiate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        action: 'wallet-confirm',
         sessionId: session.sessionId,
         uid,
         amount,
@@ -406,7 +408,7 @@ async function dispatchSignupOtpEmail({ email, name, campusId, otp }) {
     renderMain();
   }
   try {
-    const res = await fetch('/api/send-registration-otp', {
+    const res = await fetch('/api/send-otp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, name, campusId, otp })
@@ -432,7 +434,7 @@ async function dispatchSignupOtpEmail({ email, name, campusId, otp }) {
     );
   } catch {
     signupOtpDelivery = 'error';
-    authError = 'Could not reach the OTP email server (/api/send-registration-otp). Start the backend with node server.js.';
+    authError = 'Could not reach the OTP email server (/api/send-otp). Please try again shortly.';
     if (state.view === 'signup' && signupStep === 2) {
       renderMain();
     }
@@ -2120,21 +2122,6 @@ function openZuelPayModal(orderDraft, session) {
   activeZuelPayCheckout = { orderDraft, session };
   isConfirmingZuelPay = false;
   renderZuelPayModal();
-
-  // Poll backend webhook status in case ZuelPay delivers an asynchronous server-to-server callback
-  zuelpayPollTimer = setInterval(async () => {
-    if (!activeZuelPayCheckout || isConfirmingZuelPay) return;
-    try {
-      const res = await fetch(`/api/zuelpay-status?sessionId=${encodeURIComponent(session.sessionId)}`);
-      if (!res.ok) return;
-      const statusData = await res.json();
-      if (statusData && statusData.callbackStatus === 'PAID') {
-        await finalizeZuelPayOrder(statusData);
-      }
-    } catch {
-      // Ignore polling hiccups when running statically
-    }
-  }, 2500);
 }
 
 async function confirmZuelPayCallback() {
@@ -2161,10 +2148,11 @@ async function confirmZuelPayCallback() {
   };
 
   try {
-    const res = await fetch('/api/zuelpay-callback', {
+    const res = await fetch('/api/zuelpay-initiate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        action: 'order-confirm',
         sessionId: session.sessionId,
         orderId: orderDraft.id,
         status: 'PAID',
