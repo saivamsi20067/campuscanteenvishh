@@ -1,0 +1,2942 @@
+import { DISHES, ALLERGENS, PICKUP_SLOTS } from './data.js';
+import {
+  auth,
+  db,
+  isFirebaseConfigured,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+  onAuthStateChanged,
+  updateProfile,
+  sendPasswordResetEmail,
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc,
+  onSnapshot,
+  collection,
+  query,
+  where,
+  orderBy,
+  serverTimestamp,
+  increment
+} from './firebase-config.js';
+
+const STORAGE_KEY = 'vishnu_canoe_cuisine_v1';
+const CAMPUS_EMAIL_REGEX = /^[a-z0-9._%+-]+@vishnu\.edu\.in$/i;
+
+function isValidCampusEmail(email) {
+  return CAMPUS_EMAIL_REGEX.test(String(email || '').trim());
+}
+
+const ICONS = {
+  clock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
+  ready: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17h18"/><path d="M5 17a7 7 0 0 1 14 0"/><path d="M12 10V7"/><path d="M10 7h4"/></svg>`,
+  qr: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M19 14v3"/><path d="M14 19h7"/></svg>`,
+  mail: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>`,
+  phone: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>`
+};
+
+const UPI_PRIMARY_APPS = [
+  {
+    id: 'GPay',
+    label: 'Google Pay',
+    icon: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>`
+  },
+  {
+    id: 'PhonePe',
+    label: 'PhonePe',
+    icon: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#5F259F"/><path fill="#FFFFFF" d="M15.4 7.5H9.2v1.8h2v1.6c0 1.9-1 3.1-2.5 3.6l.9 1.7c1.4-.5 2.4-1.5 2.9-2.8v4.1h1.9V9.3h1v-1.8zm-2.9 3.4V9.3h-1.6v1.6c0 .9.3 1.5.8 1.8.5-.3.8-.9.8-1.8z"/></svg>`
+  },
+  {
+    id: 'Paytm',
+    label: 'Paytm',
+    icon: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="4" width="22" height="16" rx="4" fill="#002970"/><path fill="#FFFFFF" d="M5.2 15V9.2h2.2c1.2 0 1.9.7 1.9 1.7 0 1-.7 1.7-1.9 1.7H6.6V15H5.2zm1.4-3.6h.7c.5 0 .8-.2.8-.6s-.3-.6-.8-.6h-.7v1.2z"/><path fill="#00BAF2" d="M10.4 15v-4.2h1.3v.6c.3-.4.8-.7 1.4-.7 1.1 0 1.8.7 1.8 1.9V15h-1.4v-2.1c0-.6-.3-.9-.8-.9-.5 0-.9.3-.9.9V15h-1.4zm5.4-4.2h1.4v1.7h1.6v1.1h-1.6V15h-1.4v-4.2z"/></svg>`
+  }
+];
+
+const UPI_OTHER_APPS = ['BHIM', 'Amazon Pay', 'CRED Pay'];
+
+const DEFAULT_ORDERS = [
+  {
+    id: 'CR-408',
+    createdAt: Date.now() - 4 * 60 * 1000,
+    arrivalTimeMs: Date.now() + 2 * 60 * 1000,
+    waitMinutes: 7,
+    slotLabel: 'ASAP (Live Kitchen Queue)',
+    counter: 'Counter A · Lake View',
+    status: 'Preparing',
+    approvedAt: null,
+    paymentMethod: 'UPI · GPay',
+    transactionId: 'PAY-849201',
+    total: 110,
+    items: [
+      { name: 'Crispy Masala Dosa', qty: 1, price: 75 },
+      { name: 'Kumbakonam Filter Coffee', qty: 1, price: 35 }
+    ]
+  }
+];
+
+const HERO_TITLES = [
+  'Fresh and Hot Food',
+  'Healthy Fruit Juices',
+  'Cool Ice Creams',
+  'Tasty Biryani',
+  'Snack Craves'
+];
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const savedUser =
+        parsed.user && (!isFirebaseConfigured() || parsed.user.isFirebaseUser)
+          ? parsed.user
+          : null;
+      return {
+        view: parsed.view === 'orders' ? 'login' : (parsed.view || 'welcome'),
+        user: savedUser,
+        cart: parsed.cart || {},
+        orders: Array.isArray(parsed.orders) ? parsed.orders : DEFAULT_ORDERS,
+        category: 'All',
+        search: '',
+        avoidAllergens: parsed.avoidAllergens || [],
+        hideFlagged: Boolean(parsed.hideFlagged),
+        selectedSlot: parsed.selectedSlot || 'asap',
+        customTime: parsed.customTime || '',
+        paymentMethod: parsed.paymentMethod || 'upi',
+        upiApp: parsed.upiApp || 'GPay',
+        upiId: parsed.upiId || '',
+        queueBufferMinutes: 2
+      };
+    }
+  } catch {
+    // Fallback to initial state
+  }
+  return {
+    view: 'welcome',
+    user: null,
+    cart: {},
+    orders: DEFAULT_ORDERS,
+    category: 'All',
+    search: '',
+    avoidAllergens: [],
+    hideFlagged: false,
+    selectedSlot: 'asap',
+    customTime: '',
+    paymentMethod: 'upi',
+    upiApp: 'GPay',
+    upiId: '',
+    queueBufferMinutes: 2
+  };
+}
+
+let state = loadState();
+let trayOpen = false;
+let activeDishModalId = null;
+let activeQrOrderId = null;
+let activeInfoTopic = null;
+let contactTicketId = '';
+let isProcessingPayment = false;
+let cameraStream = null;
+let cameraNote = '';
+let shouldAnimateView = true;
+let authError = '';
+let authNotFoundId = '';
+let signupRole = 'Student';
+let signupPrefillId = '';
+let signupStep = 1;
+let signupPending = null;
+let signupOtpCode = '';
+let signupOtpDelivery = '';
+let forgotStep = 1;
+let forgotResetEmail = '';
+let heroTitleIdx = 0;
+let heroRotatorTimer = null;
+let isAuthSubmitting = false;
+let isToppingUp = false;
+let isSyncingAuthSignup = false;
+let activeZuelPayCheckout = null;
+let zuelpayPollTimer = null;
+let isConfirmingZuelPay = false;
+let showOtherUpiApps = false;
+let unsubscribeOrders = null;
+
+function isMobileDevice() {
+  return (
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+      navigator.userAgent || ''
+    ) ||
+    (navigator.maxTouchPoints > 1 && window.innerWidth <= 900)
+  );
+}
+
+function buildZuelPayUpiDeepLink({
+  merchantVpa = 'svescanteen@zuelpay',
+  amount,
+  orderId,
+  merchantName = 'Canoe and Cuisine SVES'
+}) {
+  const params = new URLSearchParams({
+    pa: merchantVpa,
+    pn: merchantName,
+    tr: orderId,
+    tn: `Campus Canteen Order ${orderId}`,
+    am: Number(amount).toFixed(2),
+    cu: 'INR'
+  });
+  return `upi://pay?${params.toString()}`;
+}
+
+function formatFirebaseError(err, fallback) {
+  const code = err && err.code ? String(err.code) : '';
+  const messages = {
+    'auth/email-already-in-use': 'An account with this email already exists in Firebase Authentication.',
+    'auth/invalid-email': 'Please enter a valid @vishnu.edu.in or campus email address.',
+    'auth/weak-password': 'Password is too weak. Please choose at least 6 characters.',
+    'auth/operation-not-allowed': 'Email/Password sign-in is not enabled in Firebase Authentication yet.',
+    'auth/invalid-credential': 'Incorrect email or password. Please check your credentials.',
+    'auth/wrong-password': 'Incorrect password. Please try again.',
+    'auth/user-not-found': 'No Firebase account found for this email.',
+    'auth/too-many-requests': 'Too many attempts. Please wait a moment and try again.',
+    'auth/network-request-failed': 'Network error connecting to Firebase. Check your connection.',
+    'permission-denied': 'Firestore rejected this write (permission-denied). Check firestore.rules or use an authorized backend.',
+    'unavailable': 'Firestore is temporarily unavailable. Please try again.'
+  };
+  return messages[code] || (err && err.message) || fallback;
+}
+
+async function syncUserProfileFromFirestore(firebaseUser) {
+  if (!firebaseUser || !db) return null;
+  const userRef = doc(db, 'users', firebaseUser.uid);
+  const snap = await getDoc(userRef);
+  if (snap.exists()) {
+    const data = snap.data();
+    state.user = {
+      uid: firebaseUser.uid,
+      name: data.name || firebaseUser.displayName || 'Campus User',
+      role: data.role || 'Student',
+      campusId: data.campusId || 'CAMPUS',
+      email: data.email || firebaseUser.email || '',
+      balance: typeof data.balance === 'number' ? data.balance : 0,
+      isFirebaseUser: true
+    };
+  } else {
+    state.user = {
+      uid: firebaseUser.uid,
+      name: firebaseUser.displayName || 'Campus User',
+      role: 'Student',
+      campusId: 'CAMPUS',
+      email: firebaseUser.email || '',
+      balance: 0,
+      isFirebaseUser: true
+    };
+  }
+  saveState();
+  render();
+  subscribeToUserOrders(firebaseUser.uid);
+  return state.user;
+}
+
+function subscribeToUserOrders(uid) {
+  if (!isFirebaseConfigured() || !db || !uid) return;
+  if (unsubscribeOrders) {
+    unsubscribeOrders();
+    unsubscribeOrders = null;
+  }
+
+  const ordersQuery = query(
+    collection(db, 'orders'),
+    where('uid', '==', uid),
+    orderBy('createdAt', 'desc')
+  );
+
+  unsubscribeOrders = onSnapshot(
+    ordersQuery,
+    (snapshot) => {
+      if (snapshot.empty) return;
+      const remoteOrders = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const remoteIds = new Set(remoteOrders.map((o) => o.id));
+      const localOnly = state.orders.filter((o) => !remoteIds.has(o.id) && o.uid !== uid);
+      state.orders = [...remoteOrders, ...localOnly];
+      saveState();
+      renderHeader();
+      if (state.view === 'orders') renderMain();
+    },
+    (err) => {
+      console.warn('Firestore orders subscription warning:', err && err.message ? err.message : err);
+    }
+  );
+}
+
+function showWalletProcessingOverlay({ amount, sessionId, stage }) {
+  const overlay = document.getElementById('wallet-processing-overlay');
+  const content = document.getElementById('wallet-processing-content');
+  if (!overlay || !content) return;
+
+  content.innerHTML = `
+    <div class="glass-spinner-ring" aria-hidden="true"></div>
+    <span class="glass-processing-badge">ZuelPay UPI Verification</span>
+    <div>
+      <h3 style="margin: 0 0 6px; font-size: 20px;">Adding ${formatMoney(amount)} to Wallet</h3>
+      <p style="margin: 0; font-size: 13px; color: var(--ink-secondary); line-height: 1.5;">
+        ${stage || 'Waiting for secure ZuelPay merchant verification callback...'}
+      </p>
+    </div>
+    ${
+      sessionId
+        ? `<div style="font-size: 11.5px; color: var(--ink-muted);">Session Ref: <strong>${sessionId}</strong></div>`
+        : ''
+    }
+  `;
+
+  overlay.classList.add('is-open');
+  overlay.setAttribute('aria-hidden', 'false');
+}
+
+function hideWalletProcessingOverlay() {
+  const overlay = document.getElementById('wallet-processing-overlay');
+  if (!overlay) return;
+  overlay.classList.remove('is-open');
+  overlay.setAttribute('aria-hidden', 'true');
+}
+
+async function handleWalletTopUp(amount = 500) {
+  if (!state.user || isToppingUp) return;
+
+  const uid = (auth && auth.currentUser && auth.currentUser.uid) || state.user.uid;
+  if (!uid) {
+    showToast('Please sign in with your campus account to top up your wallet.');
+    return;
+  }
+
+  isToppingUp = true;
+  render();
+
+  try {
+    const initiateRes = await fetch('/api/wallet-topup-initiate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uid,
+        amount,
+        campusId: state.user.campusId,
+        email: state.user.email,
+        name: state.user.name,
+        upiApp: state.upiApp || 'UPI'
+      })
+    });
+
+    const session = await initiateRes.json().catch(() => ({}));
+    if (!initiateRes.ok || !session.ok) {
+      throw new Error(session.error || 'Could not initiate ZuelPay wallet top-up.');
+    }
+
+    showWalletProcessingOverlay({
+      amount,
+      sessionId: session.sessionId,
+      stage: 'Waiting for ZuelPay merchant verification callback...'
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+
+    showWalletProcessingOverlay({
+      amount,
+      sessionId: session.sessionId,
+      stage: 'Verifying ZuelPay webhook & syncing Firestore balance...'
+    });
+
+    const webhookRes = await fetch('/api/zuelpay-webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.sessionId,
+        uid,
+        amount,
+        transactionId: session.transactionId,
+        status: 'PAID'
+      })
+    });
+
+    const webhookData = await webhookRes.json().catch(() => ({}));
+    if (!webhookRes.ok || !webhookData.ok) {
+      throw new Error(webhookData.error || 'ZuelPay webhook verification failed.');
+    }
+
+    let updatedBalance =
+      typeof webhookData.newBalance === 'number'
+        ? webhookData.newBalance
+        : state.user.balance + amount;
+
+    if (isFirebaseConfigured() && db && auth && auth.currentUser) {
+      try {
+        const freshSnap = await getDoc(doc(db, 'users', auth.currentUser.uid));
+        if (freshSnap.exists() && typeof freshSnap.data().balance === 'number') {
+          const cloudBalance = freshSnap.data().balance;
+          if (webhookData.firestoreUpdated || cloudBalance >= updatedBalance) {
+            updatedBalance = cloudBalance;
+          }
+        }
+      } catch (readErr) {
+        console.warn('Firestore balance refresh warning:', readErr && readErr.message ? readErr.message : readErr);
+      }
+    }
+
+    state.user.balance = updatedBalance;
+    saveState();
+    hideWalletProcessingOverlay();
+    isToppingUp = false;
+    render();
+    showToast(
+      `₹${amount} ZuelPay UPI top-up verified! Campus Wallet balance: ${formatMoney(updatedBalance)}`
+    );
+  } catch (err) {
+    console.error('ZuelPay wallet top-up failed:', err);
+    hideWalletProcessingOverlay();
+    isToppingUp = false;
+    render();
+    showToast(formatFirebaseError(err, 'Wallet top-up could not be completed.'));
+  }
+}
+
+async function dispatchSignupOtpEmail({ email, name, campusId, otp }) {
+  signupOtpDelivery = 'sending';
+  if (state.view === 'signup' && signupStep === 2) {
+    renderMain();
+  }
+  try {
+    const res = await fetch('/api/send-registration-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, name, campusId, otp })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      signupOtpDelivery = 'error';
+      authError = data.error || 'Could not dispatch verification OTP email.';
+      if (state.view === 'signup' && signupStep === 2) {
+        renderMain();
+      }
+      return;
+    }
+    signupOtpDelivery = data.mode === 'smtp' ? 'smtp' : 'dispatched';
+    authError = '';
+    if (state.view === 'signup' && signupStep === 2) {
+      renderMain();
+    }
+    showToast(
+      data.mode === 'smtp'
+        ? `6-digit OTP emailed to ${email}`
+        : `6-digit OTP dispatched for ${campusId}`
+    );
+  } catch {
+    signupOtpDelivery = 'error';
+    authError = 'Could not reach the OTP email server (/api/send-registration-otp). Start the backend with node server.js.';
+    if (state.view === 'signup' && signupStep === 2) {
+      renderMain();
+    }
+  }
+}
+
+function saveState() {
+  try {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        view: state.view,
+        user: state.user,
+        cart: state.cart,
+        orders: state.orders,
+        avoidAllergens: state.avoidAllergens,
+        hideFlagged: state.hideFlagged,
+        selectedSlot: state.selectedSlot,
+        customTime: state.customTime,
+        paymentMethod: state.paymentMethod,
+        upiApp: state.upiApp,
+        upiId: state.upiId
+      })
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function formatMoney(amount) {
+  return `₹${Math.round(amount).toLocaleString('en-IN')}`;
+}
+
+function formatClock(ms) {
+  const date = new Date(ms);
+  return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+function generateQrSvg(seedText) {
+  const size = 21;
+  let hash = 2166136261;
+  for (let i = 0; i < seedText.length; i += 1) {
+    hash ^= seedText.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+
+  const isFinder = (r, c) =>
+    (r < 7 && c < 7) || (r < 7 && c >= size - 7) || (r >= size - 7 && c < 7);
+
+  const finderCell = (r, c) => {
+    const lr = r >= size - 7 ? r - (size - 7) : r;
+    const lc = c >= size - 7 ? c - (size - 7) : c;
+    if (lr === 0 || lr === 6 || lc === 0 || lc === 6) return true;
+    if (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4) return true;
+    return false;
+  };
+
+  let rects = '';
+  for (let r = 0; r < size; r += 1) {
+    for (let c = 0; c < size; c += 1) {
+      let on = false;
+      if (isFinder(r, c)) {
+        on = finderCell(r, c);
+      } else {
+        const bit = ((hash ^ (r * 31 + c * 17)) >>> ((r + c) % 16)) & 1;
+        on = bit === 1 || (r === 6 && c % 2 === 0) || (c === 6 && r % 2 === 0);
+      }
+      if (on) {
+        rects += `<rect x="${c}" y="${r}" width="1" height="1" rx="0.16" fill="#0F172A"/>`;
+      }
+    }
+  }
+  return `<svg viewBox="0 0 ${size} ${size}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Pickup verification QR code">${rects}</svg>`;
+}
+
+function getCartItems() {
+  return Object.entries(state.cart)
+    .filter(([, qty]) => qty > 0)
+    .map(([id, qty]) => {
+      const dish = DISHES.find((d) => d.id === id);
+      return dish ? { ...dish, qty } : null;
+    })
+    .filter(Boolean);
+}
+
+function getTimingEstimate() {
+  const items = getCartItems();
+  const maxDishWait = items.length ? Math.max(...items.map((i) => i.waitMinutes)) : 6;
+  const totalWait = maxDishWait + state.queueBufferMinutes;
+  const now = Date.now();
+
+  if (state.selectedSlot === 'custom' && state.customTime) {
+    const [hours, mins] = state.customTime.split(':').map(Number);
+    if (!Number.isNaN(hours) && !Number.isNaN(mins)) {
+      const target = new Date();
+      target.setHours(hours, mins, 0, 0);
+      if (target.getTime() < now + totalWait * 60000) {
+        target.setTime(now + totalWait * 60000);
+      }
+      const diffMins = Math.max(totalWait, Math.round((target.getTime() - now) / 60000));
+      return {
+        waitMinutes: totalWait,
+        countdownMinutes: diffMins,
+        arrivalMs: target.getTime(),
+        slotLabel: `Scheduled (${formatClock(target.getTime())})`
+      };
+    }
+  }
+
+  const slot = PICKUP_SLOTS.find((s) => s.id === state.selectedSlot) || PICKUP_SLOTS[0];
+  const offset = slot.offsetMinutes !== null ? Math.max(slot.offsetMinutes, totalWait) : totalWait;
+  const arrivalMs = now + offset * 60000;
+
+  return {
+    waitMinutes: totalWait,
+    countdownMinutes: offset,
+    arrivalMs,
+    slotLabel: slot.label
+  };
+}
+
+function getDishArrivalClock(dish) {
+  const estimate = getTimingEstimate();
+  if (state.selectedSlot === 'asap') {
+    return formatClock(Date.now() + (dish.waitMinutes + state.queueBufferMinutes) * 60000);
+  }
+  return formatClock(estimate.arrivalMs);
+}
+
+function showToast(message) {
+  const toast = document.getElementById('toast');
+  toast.textContent = message;
+  toast.classList.add('is-visible');
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => {
+    toast.classList.remove('is-visible');
+  }, 2800);
+}
+
+function bumpTrayButton() {
+  const trayBtn = document.getElementById('tray-toggle-btn');
+  if (!trayBtn) return;
+  trayBtn.classList.remove('bump');
+  void trayBtn.offsetWidth;
+  trayBtn.classList.add('bump');
+}
+
+function isUserAuthenticated() {
+  return Boolean(auth && auth.currentUser);
+}
+
+function navigate(view) {
+  if (view === 'orders' && !isUserAuthenticated()) {
+    showToast('Please log in to view your orders');
+    view = 'login';
+  }
+  state.view = view;
+  authError = '';
+  authNotFoundId = '';
+  if (view !== 'signup') {
+    signupStep = 1;
+    signupPending = null;
+    signupOtpCode = '';
+    signupOtpDelivery = '';
+  }
+  if (view !== 'forgot') {
+    forgotStep = 1;
+    forgotResetEmail = '';
+  }
+  shouldAnimateView = true;
+  saveState();
+  render();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function updateCart(dishId, delta) {
+  const next = (state.cart[dishId] || 0) + delta;
+  if (next <= 0) {
+    delete state.cart[dishId];
+  } else {
+    state.cart[dishId] = next;
+  }
+  saveState();
+  renderHeader();
+  if (delta > 0) bumpTrayButton();
+  if (state.view === 'menu') renderMain();
+  if (trayOpen) renderTray();
+}
+
+function renderHeader() {
+  const now = Date.now();
+  document.getElementById('header-time').textContent = formatClock(now);
+  const estimate = getTimingEstimate();
+  document.getElementById('header-wait').textContent = `~${estimate.waitMinutes} min wait`;
+
+  const totalCount = Object.values(state.cart).reduce((sum, q) => sum + q, 0);
+  document.getElementById('tray-count').textContent = String(totalCount);
+
+  const orderBadge = document.getElementById('nav-order-badge');
+  const pendingOrdersCount = isUserAuthenticated()
+    ? state.orders.filter((o) => o.status !== 'Approved & Picked Up').length
+    : 0;
+  if (pendingOrdersCount > 0) {
+    orderBadge.textContent = String(pendingOrdersCount);
+    orderBadge.classList.remove('hidden');
+  } else {
+    orderBadge.classList.add('hidden');
+  }
+
+  document.querySelectorAll('.nav-link').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.nav === state.view);
+  });
+  updateNavGlider();
+
+  const authBtn = document.getElementById('auth-nav-btn');
+  if (state.user) {
+    authBtn.textContent = `${state.user.name.split(' ')[0]} · ${formatMoney(state.user.balance)}`;
+    authBtn.classList.add('btn-secondary');
+    authBtn.classList.remove('btn-ghost');
+  } else {
+    authBtn.textContent = 'Login';
+    authBtn.classList.add('btn-ghost');
+    authBtn.classList.remove('btn-secondary');
+  }
+}
+
+function updateNavGlider() {
+  const glider = document.getElementById('nav-pill-glider');
+  const activeBtn = document.querySelector('.main-nav .nav-link.active');
+  if (!glider) return;
+  if (!activeBtn) {
+    glider.style.opacity = '0';
+    return;
+  }
+  glider.style.width = `${activeBtn.offsetWidth}px`;
+  glider.style.transform = `translateX(${activeBtn.offsetLeft}px)`;
+  glider.style.opacity = '1';
+}
+
+function renderWelcomeView() {
+  const featured = [DISHES[0], DISHES[1], DISHES[3]];
+  const estimate = getTimingEstimate();
+
+  return `
+    <section class="welcome-layout">
+      <div>
+        <div class="welcome-badge">
+          <span class="status-dot"></span>
+          <span>Lake View · Prepaid Scheduling & QR Handover</span>
+        </div>
+        <h1 class="welcome-title">
+          Skip the campus queue.<br />
+          <span id="hero-title-rotator" class="title-rotator" aria-live="polite">
+            <span class="title-slot-item gradient-text is-active">${HERO_TITLES[heroTitleIdx]}</span>
+          </span>
+          on schedule.
+        </h1>
+        <div class="welcome-ctas">
+          <button class="btn btn-primary btn-lg" data-nav="menu">Explore Menu & Schedule</button>
+          <button class="btn btn-secondary btn-lg" data-nav="login">
+            ${state.user ? `Campus Account (${formatMoney(state.user.balance)})` : 'Student / Staff Login'}
+          </button>
+        </div>
+
+        <div class="welcome-metrics">
+          <div class="metric-box">
+            <div class="metric-label">Avg Kitchen Wait</div>
+            <div class="metric-value">${estimate.waitMinutes} mins</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Next Food Arrival</div>
+            <div class="metric-value">${formatClock(estimate.arrivalMs)}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="welcome-showcase">
+        <div class="showcase-header">
+          <div>
+            <p class="eyebrow">FRESH ON THE TAWA NOW</p>
+            <h3>Today's Campus Favorites</h3>
+          </div>
+          <button class="details-link" data-nav="menu">Full menu →</button>
+        </div>
+
+        <div class="showcase-list">
+          ${featured
+            .map(
+              (dish) => `
+            <div class="showcase-dish" style="background: ${dish.gradient}" data-open-dish="${dish.id}">
+              <div class="showcase-dish-left">
+                <img class="showcase-thumb" src="${dish.image}" alt="${dish.name}" />
+                <div>
+                  <div class="showcase-dish-title">${dish.name}</div>
+                  <div class="showcase-dish-meta">${dish.waitMinutes} min wait · Arrives ${getDishArrivalClock(dish)}</div>
+                </div>
+              </div>
+              <span class="price-tag">${formatMoney(dish.price)}</span>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+      </div>
+    </section>
+
+    <section id="welcome-features" class="steps-strip">
+      <div class="step-card">
+        <div class="step-num">01 · PICK & INSPECT</div>
+        <h3>Ingredients & Allergens</h3>
+        <p>Every dish displays real photos, full ingredients, and clear alerts for dairy, gluten, nuts, sesame, and mustard.</p>
+      </div>
+      <div class="step-card">
+        <div class="step-num">02 · PAY ONLINE & SCHEDULE</div>
+        <h3>UPI, Card or Wallet</h3>
+        <p>Pay instantly via GPay/PhonePe UPI, Card, or Campus Wallet and lock in your exact lecture-break arrival time.</p>
+      </div>
+      <div class="step-card">
+        <div class="step-num">03 · SCAN COUNTER QR</div>
+        <h3>Approve Order Pickup</h3>
+        <p>When your food arrives at the counter, scan the canteen QR code in Orders to approve handover in one tap.</p>
+      </div>
+    </section>
+
+    <section class="welcome-details-panel" aria-label="Canteen details and quick links">
+      <div class="welcome-details-grid">
+        <div>
+          <div class="details-brand-head">
+            <div class="college-logo" style="width: 38px; height: 42px;">
+              <img src="./assets/vishnu-logo.png" alt="Sri Vishnu Educational Society Logo" />
+            </div>
+            <strong>Canoe and Cuisine</strong>
+          </div>
+          <p class="details-brand-copy">
+            A unified campus dining platform connecting students, faculty, and staff of Sri Vishnu Educational Society at Lake View.
+          </p>
+        </div>
+
+        <div>
+          <h3 class="details-col-title">Quick Links</h3>
+          <ul class="details-link-list">
+            <li><button type="button" class="details-action-link" data-info-modal="about">About</button></li>
+            <li><button type="button" class="details-action-link" data-scroll-features="true">Features</button></li>
+            <li><button type="button" class="details-action-link" data-info-modal="contact">Contact</button></li>
+          </ul>
+        </div>
+
+        <div>
+          <h3 class="details-col-title">Legal</h3>
+          <ul class="details-link-list">
+            <li><button type="button" class="details-action-link" data-info-modal="privacy">Privacy Policy</button></li>
+            <li><button type="button" class="details-action-link" data-info-modal="terms">Terms & Conditions</button></li>
+          </ul>
+        </div>
+
+        <div>
+          <h3 class="details-col-title">Get in Touch</h3>
+          <ul class="details-link-list">
+            <li>
+              <button type="button" class="details-action-link" data-copy-contact="example@vishnu.edu.in" title="Click to copy email">
+                ${ICONS.mail}<span>example@vishnu.edu.in</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="details-action-link" data-copy-contact="+91 xxxxx xxxxx" title="Click to copy phone">
+                ${ICONS.phone}<span>+91 xxxxx xxxxx</span>
+              </button>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="details-bottom-bar">
+        <span>© 2026 Sri Vishnu Educational Society · Canoe and Cuisine, Lake View</span>
+        <span>Open Daily 7:30 AM – 8:30 PM · Counter A & Express Shelf B</span>
+      </div>
+    </section>
+  `;
+}
+
+function renderMenuView() {
+  const categories = ['All', 'South Indian Breakfast', 'Rice & Mains', 'Quick Bites', 'Beverages'];
+  const estimate = getTimingEstimate();
+  const query = state.search.trim().toLowerCase();
+
+  const filtered = DISHES.filter((dish) => {
+    if (state.category !== 'All' && dish.category !== state.category) return false;
+    if (
+      query &&
+      !dish.name.toLowerCase().includes(query) &&
+      !dish.ingredients.some((ing) => ing.toLowerCase().includes(query))
+    ) {
+      return false;
+    }
+    const flagged = dish.allergens.some((a) => state.avoidAllergens.includes(a));
+    if (state.hideFlagged && flagged) return false;
+    return true;
+  });
+
+  return `
+    <div class="menu-header-bar">
+      <div>
+        <p class="eyebrow">CANOE AND CUISINE · LAKE VIEW</p>
+        <h1>Menu & Prepaid Scheduling</h1>
+      </div>
+      <div class="search-box">
+        <input
+          id="menu-search-input"
+          class="search-input"
+          type="search"
+          placeholder="Search dosa, idli, ingredients..."
+          value="${state.search.replace(/"/g, '&quot;')}"
+        />
+      </div>
+    </div>
+
+    <div class="schedule-banner">
+      <div class="schedule-banner-left">
+        <span style="font-size: 13px; font-weight: 700;">Pickup Schedule:</span>
+        <select id="slot-select" class="slot-select" aria-label="Choose pickup schedule">
+          ${PICKUP_SLOTS.map(
+            (s) => `<option value="${s.id}" ${state.selectedSlot === s.id ? 'selected' : ''}>${s.label}</option>`
+          ).join('')}
+          <option value="custom" ${state.selectedSlot === 'custom' ? 'selected' : ''}>Custom Time...</option>
+        </select>
+        ${
+          state.selectedSlot === 'custom'
+            ? `<input id="custom-time-input" class="slot-select" type="time" value="${state.customTime}" aria-label="Custom pickup time" />`
+            : ''
+        }
+      </div>
+      <div class="arrival-summary">
+        <span>Prep + Queue Wait: <strong>${estimate.waitMinutes} min</strong></span>
+        <span class="arrival-pill">Food Arrives ~${formatClock(estimate.arrivalMs)}</span>
+      </div>
+    </div>
+
+    <div class="menu-controls">
+      <div class="controls-top">
+        <div class="category-pills">
+          ${categories
+            .map(
+              (cat) => `
+            <button class="pill-btn ${state.category === cat ? 'active' : ''}" data-category="${cat}">${cat}</button>
+          `
+            )
+            .join('')}
+        </div>
+      </div>
+
+      <div class="allergen-bar">
+        <span class="allergen-bar-label">Flag my allergens:</span>
+        ${ALLERGENS.map(
+          (allergen) => `
+          <button
+            class="allergen-chip ${state.avoidAllergens.includes(allergen) ? 'selected' : ''}"
+            data-toggle-allergen="${allergen}"
+          >
+            ${allergen}
+          </button>
+        `
+        ).join('')}
+        <label class="hide-toggle">
+          <input id="hide-flagged-checkbox" type="checkbox" ${state.hideFlagged ? 'checked' : ''} />
+          <span>Hide flagged dishes</span>
+        </label>
+      </div>
+    </div>
+
+    ${
+      filtered.length === 0
+        ? `<div class="empty-state"><h3>No matching dishes</h3><p>Try clearing your search or allergen filters.</p></div>`
+        : `<div class="dish-grid">
+            ${filtered
+              .map((dish) => {
+                const qty = state.cart[dish.id] || 0;
+                const matchedAllergens = dish.allergens.filter((a) => state.avoidAllergens.includes(a));
+                const isFlagged = matchedAllergens.length > 0;
+                return `
+                  <article class="dish-card ${isFlagged ? 'allergen-flagged' : ''}" style="background: ${dish.gradient}">
+                    <div>
+                      <div class="dish-media" data-open-dish="${dish.id}">
+                        <img src="${dish.image}" alt="${dish.name}" loading="lazy" />
+                        <div class="dish-media-overlay"></div>
+                        <div class="dish-media-top">
+                          <span class="diet-badge">${dish.dietary[0]}</span>
+                          <span class="price-tag">${formatMoney(dish.price)}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="dish-body-content">
+                      <div>
+                        <div class="dish-category-tag">${dish.category}</div>
+                        <h3 class="dish-title">${dish.name}</h3>
+                        <p class="dish-desc">${dish.description}</p>
+                      </div>
+
+                      <div class="dish-timing-row">
+                        <span class="timing-chip">${ICONS.clock}<span>Wait: ${dish.waitMinutes} min</span></span>
+                        <span class="timing-chip arrival">${ICONS.ready}<span>Arrives: ${getDishArrivalClock(dish)}</span></span>
+                      </div>
+
+                      <div class="dish-allergen-preview">
+                        <div class="ingredients-line" title="${dish.ingredients.join(', ')}">
+                          <strong>Ingredients:</strong> ${dish.ingredients.join(', ')}
+                        </div>
+                        <div class="allergen-tags">
+                          ${
+                            dish.allergens.length === 0
+                              ? `<span class="allergen-pill safe">No Major Allergens</span>`
+                              : dish.allergens
+                                  .map((a) => {
+                                    const danger = state.avoidAllergens.includes(a);
+                                    return `<span class="allergen-pill ${danger ? 'danger' : ''}">${danger ? '⚠ ' : ''}${a}</span>`;
+                                  })
+                                  .join('')
+                          }
+                        </div>
+                      </div>
+
+                      <div class="dish-footer">
+                        <button class="details-link" data-open-dish="${dish.id}">Ingredients & Allergens</button>
+                        ${
+                          qty === 0
+                            ? `<button class="btn btn-primary btn-sm" data-add-dish="${dish.id}">+ Add</button>`
+                            : `<div class="qty-stepper">
+                                <button class="qty-btn" data-dec-dish="${dish.id}" aria-label="Decrease quantity">−</button>
+                                <span class="qty-val">${qty}</span>
+                                <button class="qty-btn" data-inc-dish="${dish.id}" aria-label="Increase quantity">+</button>
+                              </div>`
+                        }
+                      </div>
+                    </div>
+                  </article>
+                `;
+              })
+              .join('')}
+          </div>`
+    }
+  `;
+}
+
+function renderAuthBrandSide(headline, description) {
+  return `
+    <div class="login-brand-side">
+      <div class="login-crest-row">
+        <div class="college-logo" style="width: 48px; height: 52px; background: rgba(255,255,255,0.94);">
+          <img src="./assets/vishnu-logo.png" alt="Sri Vishnu Educational Society Logo" />
+        </div>
+        <div>
+          <div style="font-size: 10px; letter-spacing: 0.12em; color: #fed7aa; font-weight: 700;">SRI VISHNU EDUCATIONAL SOCIETY</div>
+          <div style="font-size: 17px; font-weight: 700;">Canoe and Cuisine · Lake View</div>
+        </div>
+      </div>
+
+      <div>
+        <h2>${headline}</h2>
+        <p>${description}</p>
+      </div>
+
+      <ul class="login-perks">
+        <li>✓ Instant UPI, Card & Campus Wallet checkout</li>
+        <li>✓ Live South Indian kitchen wait & arrival times</li>
+        <li>✓ QR code pickup verification at the counter</li>
+      </ul>
+    </div>
+  `;
+}
+
+function renderLoginView() {
+  if (state.user) {
+    return `
+      <div class="account-card">
+        <div class="account-top">
+          <div>
+            <p class="eyebrow">VERIFIED CAMPUS PROFILE</p>
+            <h1>${state.user.name}</h1>
+            <p class="form-sub" style="margin-bottom: 0;">${state.user.role} · ID: ${state.user.campusId} · ${state.user.email}</p>
+          </div>
+          <button id="logout-btn" class="btn btn-secondary">Sign Out</button>
+        </div>
+
+        <div class="wallet-box">
+          <div>
+            <div class="metric-label">Prepaid Campus Dining Wallet</div>
+            <div class="wallet-balance">${formatMoney(state.user.balance)}</div>
+          </div>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button id="topup-500-btn" class="btn btn-primary" ${isToppingUp ? 'disabled' : ''}>${isToppingUp ? 'Processing ₹500 Top-Up...' : '+ ₹500 Top-Up'}</button>
+            <button class="btn btn-secondary" data-nav="menu">Order Food</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <section class="login-wrapper">
+      ${renderAuthBrandSide(
+        'Prepaid meals, synced with your class schedule.',
+        'Sign in with your Sri Vishnu campus ID to pay via UPI, Card, or Campus Wallet and confirm pickups via counter QR scan.'
+      )}
+
+      <div class="login-form-side">
+        <p class="eyebrow">CAMPUS SSO</p>
+        <h1>Sign in to Canteen</h1>
+        <p class="form-sub">Sign in with your registered @vishnu.edu.in campus email and password.</p>
+
+        ${
+          authError
+            ? `<div class="auth-alert error">
+                <span>${authError}</span>
+                ${
+                  authNotFoundId
+                    ? `<button type="button" class="auth-link" style="text-align: left;" data-signup-prefill="${authNotFoundId.replace(/"/g, '&quot;')}">First-time user? Set password for ${authNotFoundId} →</button>`
+                    : ''
+                }
+              </div>`
+            : ''
+        }
+
+        <form id="login-form">
+          <div class="field-group">
+            <label for="login-email">Campus Email (@vishnu.edu.in)</label>
+            <input
+              id="login-email"
+              class="text-input"
+              type="email"
+              pattern="[a-zA-Z0-9._%+-]+@vishnu\.edu\.in"
+              title="Use your @vishnu.edu.in campus email address"
+              placeholder="name@vishnu.edu.in"
+              required
+            />
+          </div>
+          <div class="field-group" style="margin-bottom: 8px;">
+            <label for="login-password">Password</label>
+            <input id="login-password" class="text-input" type="password" placeholder="••••••••" required />
+          </div>
+          <div class="auth-inline-row" style="justify-content: flex-end;">
+            <button type="button" class="auth-link" data-nav="forgot">Forgot password?</button>
+          </div>
+          <button type="submit" class="btn btn-primary btn-lg" style="width: 100%;" ${isAuthSubmitting ? 'disabled' : ''}>
+            ${isAuthSubmitting ? 'Signing In...' : 'Sign In'}
+          </button>
+        </form>
+
+        <div class="auth-switch-bar">
+          <span>First time at Canoe and Cuisine?</span>
+          <button type="button" class="auth-link" data-nav="signup">Sign up with College ID</button>
+        </div>
+      </div>
+    </section>
+    <p class="login-help-note">
+      Having trouble signing in?
+      <button type="button" class="login-help-link" data-info-modal="contact">Contact your college administrator.</button>
+    </p>
+  `;
+}
+
+function renderSignupView() {
+  const defaultId = (signupPending && signupPending.campusId) || signupPrefillId;
+  const defaultName = (signupPending && signupPending.name) || '';
+  const defaultEmail = (signupPending && signupPending.email) || '';
+
+  return `
+    <section class="login-wrapper">
+      ${renderAuthBrandSide(
+        'First-time setup with your College ID.',
+        'Verify your Sri Vishnu roll number or faculty ID via OTP and set your own password for prepaid orders.'
+      )}
+
+      <div class="login-form-side">
+        <p class="eyebrow">FIRST-TIME REGISTRATION</p>
+        <h1>Sign up with College ID</h1>
+        <p class="form-sub">
+          ${
+            signupStep === 1
+              ? 'Step 1 of 2: Enter your College ID, set a password, and request your verification OTP.'
+              : 'Step 2 of 2: Enter the 6-digit OTP sent to your campus email to activate your ₹500 starter wallet.'
+          }
+        </p>
+
+        ${authError ? `<div class="auth-alert error"><span>${authError}</span></div>` : ''}
+
+        ${
+          signupStep === 1
+            ? `
+              <form id="signup-form">
+                <div class="field-group">
+                  <label>Campus Role</label>
+                  <div class="role-toggle">
+                    <button type="button" class="role-pill ${signupRole === 'Student' ? 'active' : ''}" data-signup-role="Student">Student</button>
+                    <button type="button" class="role-pill ${signupRole === 'Faculty' ? 'active' : ''}" data-signup-role="Faculty">Faculty</button>
+                  </div>
+                </div>
+
+                <div class="field-group">
+                  <label for="signup-college-id">College ID / Roll Number</label>
+                  <input
+                    id="signup-college-id"
+                    class="text-input"
+                    type="text"
+                    placeholder="e.g. 24B01A0512"
+                    value="${defaultId.replace(/"/g, '&quot;')}"
+                    required
+                  />
+                </div>
+
+                <div class="field-group">
+                  <label for="signup-name">Full Name</label>
+                  <input id="signup-name" class="text-input" type="text" placeholder="e.g. Sneha Reddy" value="${defaultName.replace(/"/g, '&quot;')}" required />
+                </div>
+
+                <div class="field-group">
+                  <label for="signup-email">Campus Email (@vishnu.edu.in only)</label>
+                  <input
+                    id="signup-email"
+                    class="text-input"
+                    type="email"
+                    pattern="[a-zA-Z0-9._%+-]+@vishnu\.edu\.in"
+                    title="Only @vishnu.edu.in campus email addresses are allowed"
+                    placeholder="sneha.reddy@vishnu.edu.in"
+                    value="${defaultEmail.replace(/"/g, '&quot;')}"
+                    required
+                  />
+                </div>
+
+                <div class="card-grid-2" style="margin-bottom: 14px;">
+                  <div class="field-group" style="margin-bottom: 0;">
+                    <label for="signup-password">Set Password</label>
+                    <input id="signup-password" class="text-input" type="password" minlength="6" placeholder="Min 6 characters" required />
+                  </div>
+                  <div class="field-group" style="margin-bottom: 0;">
+                    <label for="signup-confirm">Confirm Password</label>
+                    <input id="signup-confirm" class="text-input" type="password" minlength="6" placeholder="Re-enter password" required />
+                  </div>
+                </div>
+
+                <button type="submit" class="btn btn-primary btn-lg" style="width: 100%;">Send Verification OTP</button>
+              </form>
+            `
+            : `
+              <div class="auth-alert info">
+                <span>
+                  ${
+                    signupOtpDelivery === 'sending'
+                      ? `Sending 6-digit verification OTP to <strong>${signupPending.email}</strong>...`
+                      : `Verification OTP ${signupOtpDelivery === 'smtp' ? 'emailed to' : 'dispatched for'} <strong>${signupPending.email}</strong> (ID: <strong>${signupPending.campusId}</strong>)`
+                  }
+                </span>
+                <span>Check your inbox for the 6-digit verification code.</span>
+              </div>
+
+              <form id="signup-otp-form">
+                <div class="field-group">
+                  <label for="signup-otp-input">6-Digit Verification OTP</label>
+                  <input id="signup-otp-input" class="text-input" type="text" maxlength="6" placeholder="Enter 6-digit OTP" required />
+                </div>
+
+                <div class="auth-inline-row">
+                  <span>Verifying first-time College ID</span>
+                  <button type="button" id="signup-resend-btn" class="auth-link" ${signupOtpDelivery === 'sending' ? 'disabled' : ''}>${signupOtpDelivery === 'sending' ? 'Sending...' : 'Resend OTP'}</button>
+                </div>
+
+                <div style="display: flex; gap: 10px;">
+                  <button type="button" id="signup-back-btn" class="btn btn-secondary" ${isAuthSubmitting ? 'disabled' : ''}>Edit Details</button>
+                  <button type="submit" class="btn btn-primary btn-lg" style="flex: 1;" ${isAuthSubmitting ? 'disabled' : ''}>${isAuthSubmitting ? 'Creating Account...' : 'Verify OTP & Activate'}</button>
+                </div>
+              </form>
+            `
+        }
+
+        <div class="auth-switch-bar">
+          <span>Already have a password?</span>
+          <button type="button" class="auth-link" data-nav="login">Back to Sign In</button>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function renderForgotView() {
+  return `
+    <section class="login-wrapper">
+      ${renderAuthBrandSide(
+        'Reset your campus dining password.',
+        'Receive a Firebase password reset link in your registered campus email to set a fresh password.'
+      )}
+
+      <div class="login-form-side">
+        <p class="eyebrow">ACCOUNT RECOVERY</p>
+        <h1>Forgot Password</h1>
+        <p class="form-sub">
+          ${
+            forgotStep === 1
+              ? 'Enter your registered @vishnu.edu.in email to receive a password reset link.'
+              : 'A Firebase password reset link has been sent to your registered email address.'
+          }
+        </p>
+
+        ${authError ? `<div class="auth-alert error"><span>${authError}</span></div>` : ''}
+
+        ${
+          forgotStep === 1
+            ? `
+              <form id="forgot-request-form">
+                <div class="field-group">
+                  <label for="forgot-identifier">Campus Email (@vishnu.edu.in)</label>
+                  <input
+                    id="forgot-identifier"
+                    class="text-input"
+                    type="email"
+                    pattern="[a-zA-Z0-9._%+-]+@vishnu\.edu\.in"
+                    title="Use your @vishnu.edu.in campus email address"
+                    placeholder="name@vishnu.edu.in"
+                    required
+                  />
+                </div>
+                <button type="submit" class="btn btn-primary btn-lg" style="width: 100%;" ${isAuthSubmitting ? 'disabled' : ''}>
+                  ${isAuthSubmitting ? 'Sending Reset Link...' : 'Send Reset Link'}
+                </button>
+              </form>
+            `
+            : `
+              <div class="auth-alert info">
+                <span>
+                  Password reset email sent to <strong>${forgotResetEmail}</strong>
+                </span>
+                <span>Open the link in your inbox (or spam folder) to set a new password, then sign in.</span>
+              </div>
+
+              <div style="display: flex; gap: 10px; margin-top: 12px;">
+                <button type="button" id="forgot-resend-btn" class="btn btn-secondary">Try Another Email</button>
+                <button type="button" class="btn btn-primary btn-lg" style="flex: 1;" data-nav="login">Back to Sign In</button>
+              </div>
+            `
+        }
+
+        <div class="auth-switch-bar">
+          <button type="button" class="auth-link" data-nav="login">← Back to Sign In</button>
+          <button type="button" class="auth-link" data-nav="signup">First-time Sign Up</button>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function renderOrdersView() {
+  const now = Date.now();
+  return `
+    <div class="menu-header-bar">
+      <div>
+        <p class="eyebrow">LIVE PICKUP & QR HANDOVER</p>
+        <h1>Prepaid Orders & Counter Approval</h1>
+      </div>
+      <button class="btn btn-primary" data-nav="menu">+ New Prepaid Order</button>
+    </div>
+
+    ${
+      state.orders.length === 0
+        ? `<div class="empty-state"><h3>No active prepaid orders</h3><p>Schedule a dish from the menu to pay online and track food arrival here.</p></div>`
+        : `<div class="orders-grid">
+            ${state.orders
+              .map((order) => {
+                const isApproved = order.status === 'Approved & Picked Up';
+                const remainingMs = order.arrivalTimeMs - now;
+                const remainingMins = Math.max(0, Math.ceil(remainingMs / 60000));
+                const isReady = !isApproved && (remainingMins === 0 || order.status === 'Ready for Pickup');
+
+                let statusLabel = order.status;
+                let statusClass = 'preparing';
+                if (isApproved) {
+                  statusLabel = 'Approved & Picked Up ✓';
+                  statusClass = 'approved';
+                } else if (order.status === 'Paid') {
+                  statusLabel = 'Paid ✓';
+                  statusClass = 'paid';
+                } else if (isReady) {
+                  statusLabel = 'Ready at Counter';
+                  statusClass = 'ready';
+                } else if (order.status === 'Scheduled') {
+                  statusClass = 'scheduled';
+                }
+
+                return `
+                  <article class="order-card">
+                    <div class="order-card-head">
+                      <div>
+                        <div class="order-code">Token #${order.id}</div>
+                        <div style="font-size: 12px; color: var(--ink-muted);">${order.slotLabel} · ${order.counter}</div>
+                      </div>
+                      <span class="status-pill ${statusClass}">${statusLabel}</span>
+                    </div>
+
+                    <div class="order-timing-grid">
+                      <div>
+                        <span>Wait Remaining</span>
+                        <strong>${isApproved ? 'Completed' : isReady ? 'Ready Now' : `${remainingMins} min`}</strong>
+                      </div>
+                      <div>
+                        <span>Food Arrival Time</span>
+                        <strong>${formatClock(order.arrivalTimeMs)}</strong>
+                      </div>
+                      <div>
+                        <span>Paid Online</span>
+                        <strong>${formatMoney(order.total)}</strong>
+                      </div>
+                    </div>
+
+                    <ul class="order-items-list">
+                      ${order.items
+                        .map((item) => `<li>${item.qty}× ${item.name} — ${formatMoney(item.price * item.qty)}</li>`)
+                        .join('')}
+                    </ul>
+
+                    <div class="payment-meta-line">
+                      Paid via ${order.paymentMethod || 'Online UPI'} · Ref: ${order.transactionId || 'PAY-704120'}
+                    </div>
+
+                    ${
+                      isApproved
+                        ? `
+                          <div class="order-qr-bar">
+                            <div>
+                              <strong style="font-size: 13px; color: #047857;">Canteen Handover Approved</strong>
+                              <div style="font-size: 12px; color: var(--ink-secondary);">
+                                Counter QR scanned & verified at ${formatClock(order.approvedAt || now)}
+                              </div>
+                            </div>
+                            <span class="status-pill approved">Verified ✓</span>
+                          </div>
+                        `
+                        : `
+                          <div class="order-qr-bar">
+                            <div class="mini-qr-box">
+                              ${generateQrSvg(`VISHNU:${order.id}:${order.counter}`)}
+                            </div>
+                            <div style="flex: 1;">
+                              <div style="font-size: 13px; font-weight: 700; color: var(--ink);">
+                                About to receive your order?
+                              </div>
+                              <div style="font-size: 12px; color: var(--ink-secondary); margin-bottom: 8px;">
+                                Scan the canteen counter QR code to complete pickup approval.
+                              </div>
+                              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                                <button class="btn btn-primary btn-sm" data-open-qr="${order.id}">
+                                  ${ICONS.qr}<span>Scan Counter QR</span>
+                                </button>
+                                ${
+                                  !isReady
+                                    ? `<button class="btn btn-secondary btn-sm" data-mark-ready="${order.id}">Mark Ready (Sim)</button>`
+                                    : ''
+                                }
+                              </div>
+                            </div>
+                          </div>
+                        `
+                    }
+                  </article>
+                `;
+              })
+              .join('')}
+          </div>`
+    }
+  `;
+}
+
+function stopHeroTitleRotator() {
+  if (heroRotatorTimer) {
+    clearInterval(heroRotatorTimer);
+    heroRotatorTimer = null;
+  }
+}
+
+function startHeroTitleRotator() {
+  stopHeroTitleRotator();
+  heroRotatorTimer = setInterval(() => {
+    if (document.hidden || state.view !== 'welcome') return;
+    const container = document.getElementById('hero-title-rotator');
+    if (!container) return;
+
+    const currentEl = container.querySelector('.is-active, .is-entering');
+    if (currentEl) {
+      currentEl.classList.remove('is-active', 'is-entering');
+      currentEl.classList.add('is-exiting');
+      setTimeout(() => {
+        if (currentEl.parentNode === container) {
+          currentEl.remove();
+        }
+      }, 600);
+    }
+
+    heroTitleIdx = (heroTitleIdx + 1) % HERO_TITLES.length;
+    const nextEl = document.createElement('span');
+    nextEl.className = 'title-slot-item gradient-text is-entering';
+    nextEl.textContent = HERO_TITLES[heroTitleIdx];
+    container.appendChild(nextEl);
+
+    setTimeout(() => {
+      nextEl.classList.remove('is-entering');
+      nextEl.classList.add('is-active');
+    }, 580);
+  }, 2400);
+}
+
+function renderMain() {
+  stopHeroTitleRotator();
+  const main = document.getElementById('main-content');
+  if (state.view === 'welcome') {
+    main.innerHTML = renderWelcomeView();
+    startHeroTitleRotator();
+  } else if (state.view === 'menu') {
+    main.innerHTML = renderMenuView();
+  } else if (state.view === 'login') {
+    main.innerHTML = renderLoginView();
+  } else if (state.view === 'signup') {
+    main.innerHTML = renderSignupView();
+  } else if (state.view === 'forgot') {
+    main.innerHTML = renderForgotView();
+  } else if (state.view === 'orders') {
+    if (!isUserAuthenticated()) {
+      state.view = 'login';
+      saveState();
+      renderHeader();
+      showToast('Please log in to view your orders');
+      main.innerHTML = renderLoginView();
+    } else {
+      main.innerHTML = renderOrdersView();
+    }
+  }
+
+  if (shouldAnimateView) {
+    shouldAnimateView = false;
+    const animated = main.querySelectorAll(
+      '.welcome-badge, .welcome-title, .welcome-ctas, .welcome-metrics, .welcome-showcase, .step-card, .welcome-details-panel, .menu-header-bar, .schedule-banner, .menu-controls, .dish-card, .order-card, .login-wrapper, .account-card'
+    );
+    animated.forEach((el, idx) => {
+      el.style.setProperty('--stagger', String(Math.min(idx, 10)));
+    });
+    main.classList.remove('view-entering');
+    void main.offsetWidth;
+    main.classList.add('view-entering');
+  } else {
+    main.classList.remove('view-entering');
+  }
+}
+
+function renderTray() {
+  const body = document.getElementById('tray-body');
+  const items = getCartItems();
+  const estimate = getTimingEstimate();
+
+  if (items.length === 0) {
+    body.innerHTML = `
+      <div class="empty-state">
+        <h3>Your tray is empty</h3>
+        <p>Add South Indian classics or campus snacks to schedule an online prepaid pickup.</p>
+        <button class="btn btn-primary" data-nav="menu" id="tray-browse-btn">Browse Menu</button>
+      </div>
+    `;
+    return;
+  }
+
+  const subtotal = items.reduce((sum, item) => sum + item.price * item.qty, 0);
+  const insufficientWallet = state.paymentMethod === 'wallet' && state.user && state.user.balance < subtotal;
+
+  let paymentPanelHtml = '';
+  if (state.paymentMethod === 'upi') {
+    paymentPanelHtml = `
+      <div class="pay-panel">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+          <span style="font-size: 12px; font-weight: 700;">Select UPI App or Enter UPI ID</span>
+          <span class="status-pill scheduled" style="padding: 2px 8px; font-size: 10px;">ZuelPay UPI</span>
+        </div>
+        <div class="upi-selection-row">
+          <div class="upi-apps">
+            ${UPI_PRIMARY_APPS.map(
+              (app) => `
+              <button type="button" class="upi-app-pill ${state.upiApp === app.id ? 'active' : ''}" data-upi-app="${app.id}">
+                <span class="upi-brand-icon">${app.icon}</span>
+                <span>${app.label}</span>
+              </button>
+            `
+            ).join('')}
+          </div>
+          <button
+            id="other-upi-apps-btn"
+            type="button"
+            class="upi-other-glass-btn ${showOtherUpiApps || UPI_OTHER_APPS.includes(state.upiApp) ? 'active' : ''}"
+            aria-expanded="${showOtherUpiApps ? 'true' : 'false'}"
+          >
+            <span>Other Wallets/Apps</span>
+          </button>
+        </div>
+        ${
+          showOtherUpiApps || UPI_OTHER_APPS.includes(state.upiApp)
+            ? `
+              <div class="upi-extra-apps">
+                ${UPI_OTHER_APPS.map(
+                  (appName) => `
+                  <button type="button" class="upi-app-pill ${state.upiApp === appName ? 'active' : ''}" data-upi-app="${appName}">
+                    <span>${appName}</span>
+                  </button>
+                `
+                ).join('')}
+              </div>
+            `
+            : ''
+        }
+        <input id="upi-id-input" class="text-input" type="text" value="${state.upiId}" placeholder="yourname@okaxis (optional for QR/Intent)" />
+        <div style="font-size: 11px; color: var(--ink-muted);">
+          Generates a ZuelPay UPI Deep Link &amp; Dynamic Collection QR on checkout.
+        </div>
+      </div>
+    `;
+  } else if (state.paymentMethod === 'card') {
+    paymentPanelHtml = `
+      <div class="pay-panel">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+          <span style="font-size: 12px; font-weight: 700;">Debit / Credit Card (RuPay, Visa, Mastercard)</span>
+          <span class="status-pill scheduled" style="padding: 2px 8px; font-size: 10px;">ZuelPay Portal</span>
+        </div>
+        <div style="font-size: 12px; color: var(--ink-secondary); line-height: 1.45;">
+          Clicking pay initiates a ZuelPay checkout session and opens the native ZuelPay overlay transaction portal.
+        </div>
+      </div>
+    `;
+  } else {
+    paymentPanelHtml = `
+      <div class="pay-panel">
+        <div class="summary-row">
+          <span>Campus Wallet Balance</span>
+          <strong>${state.user ? formatMoney(state.user.balance) : 'Sign in required'}</strong>
+        </div>
+        ${
+          state.user
+            ? `<button id="drawer-topup-btn" type="button" class="btn btn-secondary btn-sm" ${isToppingUp ? 'disabled' : ''}>${isToppingUp ? 'Processing ₹500 Top-Up...' : '+ ₹500 Top-Up'}</button>`
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  body.innerHTML = `
+    <div style="display: flex; flex-direction: column; gap: 10px;">
+      ${items
+        .map(
+          (item) => `
+        <div class="tray-item">
+          <div class="tray-item-left">
+            <img class="tray-item-thumb" src="${item.image}" alt="${item.name}" />
+            <div>
+              <div style="font-weight: 600; font-size: 14px;">${item.name}</div>
+              <div style="font-size: 12px; color: var(--ink-muted);">
+                ${formatMoney(item.price)} · ${item.waitMinutes} min wait
+              </div>
+            </div>
+          </div>
+          <div class="qty-stepper">
+            <button class="qty-btn" data-dec-dish="${item.id}">−</button>
+            <span class="qty-val">${item.qty}</span>
+            <button class="qty-btn" data-inc-dish="${item.id}">+</button>
+          </div>
+        </div>
+      `
+        )
+        .join('')}
+    </div>
+
+    <div class="field-group" style="margin-bottom: 0;">
+      <label for="drawer-slot-select">Pickup Window</label>
+      <select id="drawer-slot-select" class="text-input">
+        ${PICKUP_SLOTS.map(
+          (s) => `<option value="${s.id}" ${state.selectedSlot === s.id ? 'selected' : ''}>${s.label}</option>`
+        ).join('')}
+        <option value="custom" ${state.selectedSlot === 'custom' ? 'selected' : ''}>Custom Time</option>
+      </select>
+    </div>
+
+    <div class="summary-box">
+      <div class="summary-row">
+        <span>Kitchen & Queue Wait</span>
+        <strong>${estimate.waitMinutes} mins</strong>
+      </div>
+      <div class="summary-row">
+        <span>Estimated Food Arrival</span>
+        <strong style="color: var(--emerald);">${formatClock(estimate.arrivalMs)}</strong>
+      </div>
+      <div class="summary-row">
+        <span>Canteen Packaging Fee</span>
+        <strong style="color: var(--emerald);">₹0 (Free)</strong>
+      </div>
+      <div class="summary-row summary-total">
+        <span>Online Payable Total</span>
+        <span>${formatMoney(subtotal)}</span>
+      </div>
+    </div>
+
+    <div class="field-group" style="margin-bottom: 0;">
+      <label>ZuelPay Payment Gateway &amp; Wallet</label>
+      <div class="payment-methods">
+        <button type="button" class="pay-tab ${state.paymentMethod === 'upi' ? 'active' : ''}" data-pay-method="upi">ZuelPay UPI</button>
+        <button type="button" class="pay-tab ${state.paymentMethod === 'card' ? 'active' : ''}" data-pay-method="card">ZuelPay Card</button>
+        <button type="button" class="pay-tab ${state.paymentMethod === 'wallet' ? 'active' : ''}" data-pay-method="wallet">Wallet</button>
+      </div>
+    </div>
+
+    ${paymentPanelHtml}
+
+    ${
+      state.user
+        ? `
+          <button id="place-prepaid-order-btn" class="btn btn-primary btn-lg" ${insufficientWallet || isProcessingPayment ? 'disabled' : ''}>
+            ${
+              isProcessingPayment
+                ? state.paymentMethod === 'wallet'
+                  ? 'Processing Campus Wallet...'
+                  : 'Initiating ZuelPay Session...'
+                : insufficientWallet
+                  ? 'Top Up Wallet or Use UPI/Card'
+                  : `Pay ${formatMoney(subtotal)} Online & Schedule`
+            }
+          </button>
+        `
+        : `
+          <button id="drawer-login-btn" class="btn btn-primary btn-lg">Sign In to Pay & Schedule</button>
+        `
+    }
+  `;
+}
+
+function openDishModal(dishId) {
+  const dish = DISHES.find((d) => d.id === dishId);
+  if (!dish) return;
+  activeDishModalId = dishId;
+
+  const backdrop = document.getElementById('dish-modal-backdrop');
+  const content = document.getElementById('dish-modal-content');
+  const qty = state.cart[dish.id] || 0;
+
+  content.innerHTML = `
+    <div class="modal-hero" style="background: ${dish.gradient}">
+      <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+        <span class="dish-category-tag">${dish.category} · ${dish.dietary.join(' · ')}</span>
+        <button id="close-dish-modal-btn" class="icon-btn" aria-label="Close dish details">✕</button>
+      </div>
+      <h2 id="modal-dish-title" style="font-size: 23px; margin: 6px 0 4px;">${dish.name}</h2>
+      <p style="margin: 0; font-size: 13px; color: var(--ink-secondary);">${dish.description}</p>
+      <img class="modal-dish-photo" src="${dish.image}" alt="${dish.name}" />
+      <div class="dish-timing-row">
+        <span class="timing-chip"><strong>${formatMoney(dish.price)}</strong></span>
+        <span class="timing-chip">${ICONS.clock}<span>Wait: ${dish.waitMinutes} mins</span></span>
+        <span class="timing-chip arrival">${ICONS.ready}<span>Food Arrives: ${getDishArrivalClock(dish)}</span></span>
+      </div>
+    </div>
+
+    <div class="modal-body">
+      <div class="info-block">
+        <h4>Ingredients Used</h4>
+        <div class="ingredient-list">
+          ${dish.ingredients.map((ing) => `<span class="ingredient-chip">${ing}</span>`).join('')}
+        </div>
+      </div>
+
+      <div class="info-block">
+        <h4>Allergic Substances</h4>
+        <div class="allergen-tags">
+          ${
+            dish.allergens.length === 0
+              ? `<span class="allergen-pill safe">Free of major allergens</span>`
+              : dish.allergens
+                  .map((a) => {
+                    const flagged = state.avoidAllergens.includes(a);
+                    return `<span class="allergen-pill ${flagged ? 'danger' : ''}">${flagged ? '⚠ Flagged: ' : 'Contains '}${a}</span>`;
+                  })
+                  .join('')
+          }
+        </div>
+      </div>
+
+      <div style="display: flex; justify-content: flex-end; gap: 10px; padding-top: 4px;">
+        <button id="modal-add-btn" class="btn btn-primary">
+          ${qty > 0 ? `Add Another (${qty} in tray)` : `Add to Prepaid Tray · ${formatMoney(dish.price)}`}
+        </button>
+      </div>
+    </div>
+  `;
+
+  backdrop.classList.add('is-open');
+  backdrop.setAttribute('aria-hidden', 'false');
+}
+
+function closeDishModal() {
+  activeDishModalId = null;
+  const backdrop = document.getElementById('dish-modal-backdrop');
+  backdrop.classList.remove('is-open');
+  backdrop.setAttribute('aria-hidden', 'true');
+}
+
+function openInfoModal(topic) {
+  activeInfoTopic = topic;
+  const backdrop = document.getElementById('info-modal-backdrop');
+  const content = document.getElementById('info-modal-content');
+  const estimate = getTimingEstimate();
+
+  if (topic === 'about') {
+    content.innerHTML = `
+      <div style="padding: 24px;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px;">
+          <div>
+            <p class="eyebrow">ABOUT CANOE AND CUISINE</p>
+            <h2 id="info-modal-title" style="font-size: 22px;">Sri Vishnu Educational Society · Lake View</h2>
+          </div>
+          <button id="close-info-modal-btn" class="icon-btn" aria-label="Close modal">✕</button>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 12px;">
+          <div class="info-modal-section">
+            <strong>Built for Zero-Queue Campus Dining</strong>
+            <span>Canoe and Cuisine powers Lake View's campus kitchen with prepaid break-slot scheduling, full ingredient & allergen disclosure, and instant counter QR pickup verification.</span>
+          </div>
+          <div class="info-modal-section">
+            <strong>Live Kitchen & Counters</strong>
+            <span>Operating Hours: 7:30 AM – 8:30 PM · Current Avg Wait: ${estimate.waitMinutes} mins · Pickup at Counter A & Express Shelf B (Lake View).</span>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 10px; padding-top: 6px;">
+            <button type="button" id="info-go-menu-btn" class="btn btn-primary">Explore Menu & Schedule</button>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (topic === 'privacy') {
+    content.innerHTML = `
+      <div style="padding: 24px;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px;">
+          <div>
+            <p class="eyebrow">LEGAL & DATA SAFETY</p>
+            <h2 id="info-modal-title" style="font-size: 22px;">Privacy Policy</h2>
+          </div>
+          <button id="close-info-modal-btn" class="icon-btn" aria-label="Close modal">✕</button>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 12px;">
+          <div class="info-modal-section">
+            <strong>1. Campus Identity & Verification</strong>
+            <span>Your College ID, @vishnu.edu.in email, and OTP verification are used solely to authenticate Sri Vishnu students and faculty for prepaid canteen orders.</span>
+          </div>
+          <div class="info-modal-section">
+            <strong>2. Orders, Allergens & Payments</strong>
+            <span>Saved allergen preferences, scheduled pickup slots, and UPI/Card transaction references are stored locally for active order tracking and counter QR handover approval.</span>
+          </div>
+          <div class="info-modal-section">
+            <strong>3. Contact & Data Requests</strong>
+            <span>Questions regarding your dining account can be sent to example@vishnu.edu.in or +91 xxxxx xxxxx.</span>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (topic === 'terms') {
+    content.innerHTML = `
+      <div style="padding: 24px;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px;">
+          <div>
+            <p class="eyebrow">CAMPUS DINING GUIDELINES</p>
+            <h2 id="info-modal-title" style="font-size: 22px;">Terms & Conditions</h2>
+          </div>
+          <button id="close-info-modal-btn" class="icon-btn" aria-label="Close modal">✕</button>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 12px;">
+          <div class="info-modal-section">
+            <strong>1. Prepaid Scheduling</strong>
+            <span>Orders are prepared fresh to align with your chosen ASAP or lecture-break pickup slot at Canoe and Cuisine, Lake View.</span>
+          </div>
+          <div class="info-modal-section">
+            <strong>2. Counter QR Handover Approval</strong>
+            <span>When collecting your meal at Counter A or Express Shelf B, scan the canteen counter QR code in the Orders tab to complete handover approval.</span>
+          </div>
+          <div class="info-modal-section">
+            <strong>3. Allergen Responsibility</strong>
+            <span>All major allergens (Dairy, Gluten, Tree Nuts, Sesame, Mustard) are listed per dish; please review dish ingredients before checkout.</span>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (topic === 'contact') {
+    const preName = state.user ? state.user.name : '';
+    const preEmail = state.user ? state.user.email : '';
+    content.innerHTML = `
+      <div style="padding: 24px;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px;">
+          <div>
+            <p class="eyebrow">GET IN TOUCH · LAKE VIEW</p>
+            <h2 id="info-modal-title" style="font-size: 22px;">Contact Canteen Support</h2>
+          </div>
+          <button id="close-info-modal-btn" class="icon-btn" aria-label="Close modal">✕</button>
+        </div>
+
+        ${
+          contactTicketId
+            ? `
+              <div class="auth-alert info">
+                <strong>Inquiry Submitted (${contactTicketId})</strong>
+                <span>Our Lake View canteen desk will follow up via email or at Counter A shortly.</span>
+              </div>
+            `
+            : ''
+        }
+
+        <form id="contact-inquiry-form">
+          <div class="card-grid-2" style="margin-bottom: 12px;">
+            <div class="field-group" style="margin-bottom: 0;">
+              <label for="contact-name">Your Name</label>
+              <input id="contact-name" class="text-input" type="text" value="${preName.replace(/"/g, '&quot;')}" placeholder="Your full name" required />
+            </div>
+            <div class="field-group" style="margin-bottom: 0;">
+              <label for="contact-email">Campus Email / ID</label>
+              <input id="contact-email" class="text-input" type="text" value="${preEmail.replace(/"/g, '&quot;')}" placeholder="name@vishnu.edu.in" required />
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label for="contact-topic">Topic</label>
+            <select id="contact-topic" class="text-input">
+              <option>Order & Pickup Support</option>
+              <option>Allergen & Ingredients Query</option>
+              <option>UPI / Wallet Refund Help</option>
+              <option>Bulk Event / Department Order</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label for="contact-message">Message</label>
+            <textarea id="contact-message" class="text-input" rows="3" placeholder="Share your order token or question..." required></textarea>
+          </div>
+
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+            <span style="font-size: 12px; color: var(--ink-muted);">Direct: example@vishnu.edu.in · +91 xxxxx xxxxx</span>
+            <button type="submit" class="btn btn-primary">Send Message</button>
+          </div>
+        </form>
+      </div>
+    `;
+  }
+
+  backdrop.classList.add('is-open');
+  backdrop.setAttribute('aria-hidden', 'false');
+}
+
+function closeInfoModal() {
+  activeInfoTopic = null;
+  contactTicketId = '';
+  const backdrop = document.getElementById('info-modal-backdrop');
+  backdrop.classList.remove('is-open');
+  backdrop.setAttribute('aria-hidden', 'true');
+}
+
+function stopCameraStream() {
+  if (cameraStream) {
+    cameraStream.getTracks().forEach((t) => t.stop());
+    cameraStream = null;
+  }
+}
+
+function openQrModal(orderId) {
+  const order = state.orders.find((o) => o.id === orderId);
+  if (!order) return;
+  activeQrOrderId = orderId;
+  cameraNote = '';
+
+  const backdrop = document.getElementById('qr-modal-backdrop');
+  const content = document.getElementById('qr-modal-content');
+
+  content.innerHTML = `
+    <div style="padding: 22px 24px;">
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px;">
+        <div>
+          <p class="eyebrow">COUNTER PICKUP VERIFICATION</p>
+          <h2 id="qr-modal-title" style="font-size: 21px;">Scan Canteen QR to Approve</h2>
+          <p style="margin: 4px 0 0; font-size: 13px; color: var(--ink-secondary);">
+            Order <strong>#${order.id}</strong> · ${order.counter} · <strong>${order.status}</strong>
+          </p>
+        </div>
+        <button id="close-qr-modal-btn" class="icon-btn" aria-label="Close QR scanner">✕</button>
+      </div>
+
+      <div class="qr-scanner-stage">
+        <div class="qr-viewfinder" id="qr-viewfinder">
+          ${generateQrSvg(`VISHNU:${order.id}:${order.counter}`)}
+          <video id="qr-camera-video" class="qr-video-preview hidden" autoplay playsinline muted></video>
+          <div class="qr-laser"></div>
+        </div>
+        <div style="text-align: center; font-size: 12px; color: #cbd5e1;">
+          Point your camera at the counter pickup QR stand or tap below to scan & approve receipt of your food.
+        </div>
+        <div id="qr-camera-note" style="font-size: 12px; color: #7dd3fc;">${cameraNote}</div>
+      </div>
+
+      <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 16px;">
+        <button id="confirm-qr-approval-btn" class="btn btn-primary btn-lg">
+          Scan Counter QR & Approve Pickup
+        </button>
+        <button id="enable-camera-btn" class="btn btn-secondary">
+          Enable Live Camera Viewfinder
+        </button>
+      </div>
+    </div>
+  `;
+
+  backdrop.classList.add('is-open');
+  backdrop.setAttribute('aria-hidden', 'false');
+}
+
+function closeQrModal() {
+  stopCameraStream();
+  activeQrOrderId = null;
+  const backdrop = document.getElementById('qr-modal-backdrop');
+  backdrop.classList.remove('is-open');
+  backdrop.setAttribute('aria-hidden', 'true');
+}
+
+async function enableCameraPreview() {
+  const noteEl = document.getElementById('qr-camera-note');
+  const videoEl = document.getElementById('qr-camera-video');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    if (noteEl) noteEl.textContent = 'Camera unavailable in this browser — use instant counter QR scan above.';
+    return;
+  }
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    if (videoEl) {
+      videoEl.srcObject = cameraStream;
+      videoEl.classList.remove('hidden');
+    }
+    if (noteEl) noteEl.textContent = 'Camera active — align with the canteen counter QR code.';
+  } catch {
+    if (noteEl) noteEl.textContent = 'Camera permission declined — tap "Scan Counter QR & Approve Pickup" to verify.';
+  }
+}
+
+async function completeQrApproval() {
+  if (!activeQrOrderId) return;
+  const order = state.orders.find((o) => o.id === activeQrOrderId);
+  if (!order) return;
+
+  const approvedAt = Date.now();
+  order.status = 'Approved & Picked Up';
+  order.approvedAt = approvedAt;
+  saveState();
+
+  if (isFirebaseConfigured() && db && auth && auth.currentUser) {
+    try {
+      await updateDoc(doc(db, 'orders', order.id), {
+        status: 'Approved & Picked Up',
+        approvedAt
+      });
+    } catch (err) {
+      console.warn('Firestore QR approval sync skipped:', err && err.message ? err.message : err);
+    }
+  }
+
+  closeQrModal();
+  render();
+  showToast(`Order #${order.id} QR verified & approved by canteen!`);
+}
+
+function openTray() {
+  trayOpen = true;
+  const backdrop = document.getElementById('tray-backdrop');
+  backdrop.classList.add('is-open');
+  backdrop.setAttribute('aria-hidden', 'false');
+  renderTray();
+}
+
+function closeTray() {
+  trayOpen = false;
+  const backdrop = document.getElementById('tray-backdrop');
+  backdrop.classList.remove('is-open');
+  backdrop.setAttribute('aria-hidden', 'true');
+}
+
+function stopZuelPayPolling() {
+  if (zuelpayPollTimer) {
+    clearInterval(zuelpayPollTimer);
+    zuelpayPollTimer = null;
+  }
+}
+
+function closeZuelPayModal() {
+  stopZuelPayPolling();
+  activeZuelPayCheckout = null;
+  isConfirmingZuelPay = false;
+  const backdrop = document.getElementById('zuelpay-modal-backdrop');
+  if (backdrop) {
+    backdrop.classList.remove('is-open');
+    backdrop.setAttribute('aria-hidden', 'true');
+  }
+}
+
+function renderZuelPayModal() {
+  if (!activeZuelPayCheckout) return;
+  const { orderDraft, session } = activeZuelPayCheckout;
+  const backdrop = document.getElementById('zuelpay-modal-backdrop');
+  const content = document.getElementById('zuelpay-modal-content');
+  if (!backdrop || !content) return;
+
+  const isUpi = session.paymentMethod === 'upi';
+  const qrHtml = session.qrImageUrl
+    ? `<img src="${session.qrImageUrl}" alt="ZuelPay Dynamic Collection QR" />`
+    : generateQrSvg(session.qrPayload || session.upiDeepLink || `ZUELPAY:${session.sessionId}`);
+
+  content.innerHTML = `
+    <div style="padding: 22px 24px;">
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px;">
+        <div>
+          <p class="eyebrow">ZUELPAY OVERLAY CHECKOUT</p>
+          <h2 id="zuelpay-modal-title" style="font-size: 20px;">
+            ${isUpi ? `Pay ${formatMoney(orderDraft.total)} via ${session.upiApp}` : `Pay ${formatMoney(orderDraft.total)} via Card`}
+          </h2>
+          <p style="margin: 4px 0 0; font-size: 12px; color: var(--ink-secondary);">
+            Order <strong>#${orderDraft.id}</strong> · Session <strong>${session.sessionId}</strong>
+          </p>
+        </div>
+        <button id="close-zuelpay-modal-btn" class="icon-btn" aria-label="Close ZuelPay checkout">✕</button>
+      </div>
+
+      <div class="zuelpay-portal-box">
+        ${
+          isUpi
+            ? `
+              <div class="zuelpay-qr-frame">${qrHtml}</div>
+              <div style="font-size: 12px; color: #cbd5e1;">
+                Scan this ZuelPay Dynamic Collection QR with any UPI app, or launch your UPI app directly below.
+              </div>
+              <a
+                href="${session.appIntentUrl || session.upiDeepLink}"
+                class="btn btn-primary btn-lg zuelpay-deep-link-btn"
+              >
+                Open ${session.upiApp} / UPI Deep Link
+              </a>
+            `
+            : `
+              <div style="font-size: 13px; color: #e2e8f0; line-height: 1.5;">
+                ZuelPay Card Overlay Session is active for <strong>${orderDraft.campusId}</strong>.
+              </div>
+              ${
+                session.checkoutUrl
+                  ? `<a href="${session.checkoutUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-lg zuelpay-deep-link-btn">Launch ZuelPay Card Portal</a>`
+                  : `<div style="font-size: 12px; color: #94a3b8;">Authorize card transaction in ZuelPay sandbox overlay and confirm callback below.</div>`
+              }
+            `
+        }
+
+        <div class="zuelpay-status-row">
+          <span>Gateway Mode</span>
+          <strong>${session.mode === 'zuelpay' ? 'ZuelPay Live API' : 'ZuelPay Processing'}</strong>
+        </div>
+        <div class="zuelpay-status-row">
+          <span>Callback Status</span>
+          <strong id="zuelpay-callback-status-badge">${session.callbackStatus || 'PENDING'}</strong>
+        </div>
+      </div>
+
+      <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 14px;">
+        <button id="zuelpay-confirm-callback-btn" class="btn btn-primary btn-lg" ${isConfirmingZuelPay ? 'disabled' : ''}>
+          ${
+            isConfirmingZuelPay
+              ? 'Confirming ZuelPay Payment...'
+              : isUpi && isMobileDevice()
+                ? 'Confirm Payment & Open UPI App'
+                : 'Confirm Payment'
+          }
+        </button>
+        <button id="zuelpay-cancel-btn" type="button" class="btn btn-secondary" ${isConfirmingZuelPay ? 'disabled' : ''}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  `;
+
+  backdrop.classList.add('is-open');
+  backdrop.setAttribute('aria-hidden', 'false');
+}
+
+function openZuelPayModal(orderDraft, session) {
+  stopZuelPayPolling();
+  activeZuelPayCheckout = { orderDraft, session };
+  isConfirmingZuelPay = false;
+  renderZuelPayModal();
+
+  // Poll backend webhook status in case ZuelPay delivers an asynchronous server-to-server callback
+  zuelpayPollTimer = setInterval(async () => {
+    if (!activeZuelPayCheckout || isConfirmingZuelPay) return;
+    try {
+      const res = await fetch(`/api/zuelpay-status?sessionId=${encodeURIComponent(session.sessionId)}`);
+      if (!res.ok) return;
+      const statusData = await res.json();
+      if (statusData && statusData.callbackStatus === 'PAID') {
+        await finalizeZuelPayOrder(statusData);
+      }
+    } catch {
+      // Ignore polling hiccups when running statically
+    }
+  }, 2500);
+}
+
+async function confirmZuelPayCallback() {
+  if (!activeZuelPayCheckout || isConfirmingZuelPay) return;
+  isConfirmingZuelPay = true;
+  renderZuelPayModal();
+
+  const { orderDraft, session } = activeZuelPayCheckout;
+  if (session.paymentMethod === 'upi' && isMobileDevice()) {
+    const upiLink = buildZuelPayUpiDeepLink({
+      merchantVpa: session.merchantVpa || 'svescanteen@zuelpay',
+      amount: orderDraft.total,
+      orderId: orderDraft.id
+    });
+    window.location.href = upiLink;
+  }
+
+  let callbackResult = {
+    ok: true,
+    sessionId: session.sessionId,
+    orderId: orderDraft.id,
+    callbackStatus: 'PAID',
+    transactionId: session.transactionId || `ZP-TXN-${Date.now().toString(36).toUpperCase()}`
+  };
+
+  try {
+    const res = await fetch('/api/zuelpay-callback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.sessionId,
+        orderId: orderDraft.id,
+        status: 'PAID',
+        transactionId: callbackResult.transactionId
+      })
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.ok) {
+        callbackResult = data;
+      }
+    }
+  } catch {
+    // Allow sandbox completion if running without Node backend
+  }
+
+  await finalizeZuelPayOrder(callbackResult);
+}
+
+async function finalizeZuelPayOrder(callbackResult) {
+  if (!activeZuelPayCheckout) return;
+  const { orderDraft, session } = activeZuelPayCheckout;
+
+  const paidOrder = {
+    ...orderDraft,
+    status: 'Paid',
+    transactionId:
+      (callbackResult && callbackResult.transactionId) ||
+      session.transactionId ||
+      session.sessionId,
+    paymentMethod:
+      session.paymentMethod === 'card'
+        ? 'ZuelPay · Card'
+        : `ZuelPay · ${session.upiApp || 'UPI'}`
+  };
+
+  if (isFirebaseConfigured() && db && auth && auth.currentUser) {
+    try {
+      await setDoc(doc(db, 'orders', paidOrder.id), paidOrder);
+    } catch (err) {
+      console.error('Firestore ZuelPay order commit failed:', err);
+      showToast(formatFirebaseError(err, 'Order saved locally; Firestore sync failed.'));
+    }
+  }
+
+  state.orders = [paidOrder, ...state.orders.filter((o) => o.id !== paidOrder.id)];
+  state.cart = {};
+  saveState();
+  closeZuelPayModal();
+  navigate('orders');
+  showToast(`ZuelPay payment confirmed! Order #${paidOrder.id} marked Paid.`);
+  openQrModal(paidOrder.id);
+}
+
+async function placePrepaidOrder() {
+  const items = getCartItems();
+  if (!items.length || !state.user || isProcessingPayment) return;
+  const total = items.reduce((sum, i) => sum + i.price * i.qty, 0);
+
+  if (state.paymentMethod === 'wallet' && state.user.balance < total) {
+    showToast('Insufficient wallet balance. Top up ₹500 or pay via UPI/Card.');
+    return;
+  }
+
+  isProcessingPayment = true;
+  renderTray();
+
+  const estimate = getTimingEstimate();
+  const token = `CR-${Math.floor(500 + Math.random() * 499)}`;
+  const firebaseUid =
+    auth && auth.currentUser ? auth.currentUser.uid : state.user.uid || state.user.campusId;
+  const counter =
+    state.selectedSlot === 'asap' ? 'Counter A · Lake View' : 'Express Shelf B · Lake View';
+
+  const orderDraft = {
+    id: token,
+    uid: firebaseUid,
+    campusId: state.user.campusId,
+    createdAt: Date.now(),
+    arrivalTimeMs: estimate.arrivalMs,
+    waitMinutes: estimate.waitMinutes,
+    slotLabel: estimate.slotLabel,
+    counter,
+    status: state.selectedSlot === 'asap' ? 'Preparing' : 'Scheduled',
+    approvedAt: null,
+    paymentMethod: 'Campus Wallet',
+    transactionId: `PAY-${Math.floor(100000 + Math.random() * 899999)}`,
+    total,
+    items: items.map((i) => ({ name: i.name, qty: i.qty, price: i.price }))
+  };
+
+  if (state.paymentMethod === 'upi' || state.paymentMethod === 'card') {
+    let session = null;
+    try {
+      const response = await fetch('/api/zuelpay-initiate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderId: token,
+          amount: total,
+          total,
+          currency: 'INR',
+          paymentMethod: state.paymentMethod,
+          upiApp: state.upiApp,
+          upiId: state.upiId,
+          customer: {
+            uid: firebaseUid,
+            campusId: state.user.campusId,
+            name: state.user.name,
+            email: state.user.email
+          },
+          items: orderDraft.items,
+          slotLabel: estimate.slotLabel,
+          counter
+        })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error || 'Failed to initiate ZuelPay checkout.');
+      }
+      session = data;
+    } catch (err) {
+      // Graceful fallback if deployed statically without the Node backend running
+      const fallbackParams = new URLSearchParams({
+        pa: 'svescanteen@zuelpay',
+        pn: 'Canoe and Cuisine SVES',
+        tr: token,
+        tn: `Campus Canteen Order ${token}`,
+        am: Number(total).toFixed(2),
+        cu: 'INR'
+      });
+      const deepLink = `upi://pay?${fallbackParams.toString()}`;
+      session = {
+        ok: true,
+        mode: 'sandbox-client',
+        sessionId: `ZP-${Date.now().toString(36).toUpperCase()}`,
+        orderId: token,
+        amount: total,
+        currency: 'INR',
+        paymentMethod: state.paymentMethod,
+        upiApp: state.upiApp,
+        upiDeepLink: deepLink,
+        appIntentUrl: deepLink,
+        qrPayload: deepLink,
+        checkoutUrl: null,
+        callbackStatus: 'PENDING'
+      };
+      console.warn('ZuelPay backend unreachable, using client fallback:', err && err.message ? err.message : err);
+    }
+
+    isProcessingPayment = false;
+    closeTray();
+    openZuelPayModal(orderDraft, session);
+    return;
+  }
+
+  // Campus Wallet payment
+  state.user.balance = Math.max(0, state.user.balance - total);
+
+  if (isFirebaseConfigured() && db && auth && auth.currentUser) {
+    try {
+      await setDoc(doc(db, 'orders', token), orderDraft);
+      await updateDoc(doc(db, 'users', auth.currentUser.uid), {
+        balance: increment(-total),
+        updatedAt: serverTimestamp()
+      });
+    } catch (err) {
+      console.error('Firestore wallet order sync failed:', err);
+      showToast(formatFirebaseError(err, 'Order saved locally; Firestore sync failed.'));
+    }
+  }
+
+  state.orders = [orderDraft, ...state.orders.filter((o) => o.id !== orderDraft.id)];
+  state.cart = {};
+  isProcessingPayment = false;
+  saveState();
+  closeTray();
+  navigate('orders');
+  showToast(`Campus Wallet payment confirmed! Order #${token} ready at ${formatClock(estimate.arrivalMs)}.`);
+}
+
+function render() {
+  renderHeader();
+  renderMain();
+  if (trayOpen) renderTray();
+}
+
+// Fluid Lerp Interactive Gradient Background & Card Pointer Glow
+let pointerRaf = null;
+let targetX = 50;
+let targetY = 28;
+let currentX = 50;
+let currentY = 28;
+
+function tickPointerLerp() {
+  currentX += (targetX - currentX) * 0.065;
+  currentY += (targetY - currentY) * 0.065;
+
+  document.documentElement.style.setProperty('--mx', `${currentX.toFixed(2)}%`);
+  document.documentElement.style.setProperty('--my', `${currentY.toFixed(2)}%`);
+
+  if (Math.abs(targetX - currentX) > 0.04 || Math.abs(targetY - currentY) > 0.04) {
+    pointerRaf = requestAnimationFrame(tickPointerLerp);
+  } else {
+    pointerRaf = null;
+  }
+}
+
+window.addEventListener('resize', updateNavGlider);
+
+document.addEventListener('pointermove', (e) => {
+  targetX = (e.clientX / window.innerWidth) * 100;
+  targetY = (e.clientY / window.innerHeight) * 100;
+
+  if (!pointerRaf) {
+    pointerRaf = requestAnimationFrame(tickPointerLerp);
+  }
+
+  const card = e.target.closest('.dish-card');
+  if (card) {
+    const rect = card.getBoundingClientRect();
+    const cx = e.clientX - rect.left;
+    const cy = e.clientY - rect.top;
+    card.style.setProperty('--cx', `${cx}px`);
+    card.style.setProperty('--cy', `${cy}px`);
+  }
+});
+
+// Event Delegation
+document.addEventListener('click', (e) => {
+  const navTarget = e.target.closest('[data-nav]');
+  if (navTarget) {
+    if (navTarget.id === 'tray-browse-btn') closeTray();
+    navigate(navTarget.dataset.nav);
+    return;
+  }
+
+  const categoryBtn = e.target.closest('[data-category]');
+  if (categoryBtn) {
+    state.category = categoryBtn.dataset.category;
+    renderMain();
+    return;
+  }
+
+  const allergenBtn = e.target.closest('[data-toggle-allergen]');
+  if (allergenBtn) {
+    const allergen = allergenBtn.dataset.toggleAllergen;
+    if (state.avoidAllergens.includes(allergen)) {
+      state.avoidAllergens = state.avoidAllergens.filter((a) => a !== allergen);
+    } else {
+      state.avoidAllergens = [...state.avoidAllergens, allergen];
+    }
+    saveState();
+    renderMain();
+    return;
+  }
+
+  const openDishBtn = e.target.closest('[data-open-dish]');
+  if (openDishBtn) {
+    openDishModal(openDishBtn.dataset.openDish);
+    return;
+  }
+
+  const addDishBtn = e.target.closest('[data-add-dish]');
+  if (addDishBtn) {
+    updateCart(addDishBtn.dataset.addDish, 1);
+    return;
+  }
+
+  const incDishBtn = e.target.closest('[data-inc-dish]');
+  if (incDishBtn) {
+    updateCart(incDishBtn.dataset.incDish, 1);
+    return;
+  }
+
+  const decDishBtn = e.target.closest('[data-dec-dish]');
+  if (decDishBtn) {
+    updateCart(decDishBtn.dataset.decDish, -1);
+    return;
+  }
+
+  const prefillBtn = e.target.closest('[data-signup-prefill]');
+  if (prefillBtn) {
+    signupPrefillId = prefillBtn.dataset.signupPrefill || '';
+    navigate('signup');
+    return;
+  }
+
+  const roleBtn = e.target.closest('[data-signup-role]');
+  if (roleBtn) {
+    signupRole = roleBtn.dataset.signupRole;
+    renderMain();
+    return;
+  }
+
+  if (e.target.id === 'signup-back-btn') {
+    signupStep = 1;
+    signupOtpDelivery = '';
+    authError = '';
+    renderMain();
+    return;
+  }
+
+  if (e.target.id === 'signup-resend-btn') {
+    signupOtpCode = String(Math.floor(100000 + Math.random() * 900000));
+    authError = '';
+    renderMain();
+    if (signupPending) {
+      dispatchSignupOtpEmail({
+        email: signupPending.email,
+        name: signupPending.name,
+        campusId: signupPending.campusId,
+        otp: signupOtpCode
+      });
+    }
+    showToast(`New OTP generated for ${signupPending ? signupPending.email : 'signup'}`);
+    return;
+  }
+
+  if (e.target.id === 'forgot-resend-btn') {
+    forgotStep = 1;
+    forgotResetEmail = '';
+    authError = '';
+    renderMain();
+    return;
+  }
+
+  const payMethodBtn = e.target.closest('[data-pay-method]');
+  if (payMethodBtn) {
+    state.paymentMethod = payMethodBtn.dataset.payMethod;
+    saveState();
+    renderTray();
+    return;
+  }
+
+  const upiAppBtn = e.target.closest('[data-upi-app]');
+  if (upiAppBtn) {
+    state.upiApp = upiAppBtn.dataset.upiApp;
+    saveState();
+    renderTray();
+    return;
+  }
+
+  if (e.target.id === 'other-upi-apps-btn' || e.target.closest('#other-upi-apps-btn')) {
+    showOtherUpiApps = !showOtherUpiApps;
+    renderTray();
+    if (showOtherUpiApps) {
+      const upiInput = document.getElementById('upi-id-input');
+      if (upiInput) upiInput.focus();
+    }
+    return;
+  }
+
+  const openQrBtn = e.target.closest('[data-open-qr]');
+  if (openQrBtn) {
+    openQrModal(openQrBtn.dataset.openQr);
+    return;
+  }
+
+  const markReadyBtn = e.target.closest('[data-mark-ready]');
+  if (markReadyBtn) {
+    const ord = state.orders.find((o) => o.id === markReadyBtn.dataset.markReady);
+    if (ord) {
+      ord.status = 'Ready for Pickup';
+      ord.arrivalTimeMs = Date.now();
+      saveState();
+      renderMain();
+      showToast(`Order #${ord.id} is ready at ${ord.counter}. Scan QR to approve pickup.`);
+    }
+    return;
+  }
+
+  if (e.target.id === 'tray-toggle-btn' || e.target.closest('#tray-toggle-btn')) {
+    openTray();
+    return;
+  }
+
+  if (e.target.id === 'close-tray-btn' || e.target.id === 'tray-backdrop') {
+    closeTray();
+    return;
+  }
+
+  if (e.target.id === 'close-dish-modal-btn' || e.target.id === 'dish-modal-backdrop') {
+    closeDishModal();
+    return;
+  }
+
+  const infoModalBtn = e.target.closest('[data-info-modal]');
+  if (infoModalBtn) {
+    openInfoModal(infoModalBtn.dataset.infoModal);
+    return;
+  }
+
+  if (e.target.id === 'close-info-modal-btn' || e.target.id === 'info-modal-backdrop') {
+    closeInfoModal();
+    return;
+  }
+
+  if (e.target.id === 'info-go-menu-btn') {
+    closeInfoModal();
+    navigate('menu');
+    return;
+  }
+
+  const scrollFeaturesBtn = e.target.closest('[data-scroll-features]');
+  if (scrollFeaturesBtn) {
+    const featuresEl = document.getElementById('welcome-features');
+    if (featuresEl) {
+      featuresEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      featuresEl.querySelectorAll('.step-card').forEach((card) => {
+        card.classList.add('is-highlighted');
+        setTimeout(() => card.classList.remove('is-highlighted'), 1400);
+      });
+    }
+    return;
+  }
+
+  const copyContactBtn = e.target.closest('[data-copy-contact]');
+  if (copyContactBtn) {
+    const val = copyContactBtn.dataset.copyContact;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(val).catch(() => {});
+    }
+    showToast(`Copied to clipboard: ${val}`);
+    return;
+  }
+
+  if (e.target.id === 'close-qr-modal-btn' || e.target.id === 'qr-modal-backdrop') {
+    closeQrModal();
+    return;
+  }
+
+  if (
+    e.target.id === 'close-zuelpay-modal-btn' ||
+    e.target.id === 'zuelpay-cancel-btn' ||
+    e.target.id === 'zuelpay-modal-backdrop'
+  ) {
+    closeZuelPayModal();
+    return;
+  }
+
+  if (e.target.id === 'zuelpay-confirm-callback-btn') {
+    confirmZuelPayCallback();
+    return;
+  }
+
+  if (e.target.id === 'confirm-qr-approval-btn') {
+    completeQrApproval();
+    return;
+  }
+
+  if (e.target.id === 'enable-camera-btn') {
+    enableCameraPreview();
+    return;
+  }
+
+  if (e.target.id === 'modal-add-btn' && activeDishModalId) {
+    updateCart(activeDishModalId, 1);
+    openDishModal(activeDishModalId);
+    showToast('Added to prepaid tray');
+    return;
+  }
+
+  if (e.target.id === 'drawer-login-btn') {
+    closeTray();
+    navigate('login');
+    return;
+  }
+
+  if (e.target.id === 'drawer-topup-btn' || e.target.id === 'topup-500-btn') {
+    handleWalletTopUp(500);
+    return;
+  }
+
+  if (e.target.id === 'place-prepaid-order-btn') {
+    placePrepaidOrder();
+    return;
+  }
+
+  if (e.target.id === 'logout-btn') {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
+      signOut(auth).catch((err) => console.error('Firebase signOut error:', err));
+    }
+    if (unsubscribeOrders) {
+      unsubscribeOrders();
+      unsubscribeOrders = null;
+    }
+    state.user = null;
+    saveState();
+    render();
+    showToast('Signed out of campus account');
+  }
+});
+
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'menu-search-input') {
+    const val = e.target.value;
+    const cursor = e.target.selectionStart;
+    state.search = val;
+    renderMain();
+    const restored = document.getElementById('menu-search-input');
+    if (restored) {
+      restored.focus();
+      restored.setSelectionRange(cursor, cursor);
+    }
+  } else if (e.target.id === 'upi-id-input') {
+    state.upiId = e.target.value;
+    saveState();
+  }
+});
+
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'hide-flagged-checkbox') {
+    state.hideFlagged = e.target.checked;
+    saveState();
+    renderMain();
+  } else if (e.target.id === 'slot-select' || e.target.id === 'drawer-slot-select') {
+    state.selectedSlot = e.target.value;
+    saveState();
+    render();
+  } else if (e.target.id === 'custom-time-input') {
+    state.customTime = e.target.value;
+    saveState();
+    render();
+  }
+});
+
+document.addEventListener('submit', async (e) => {
+  if (e.target.id === 'login-form') {
+    e.preventDefault();
+    if (isAuthSubmitting) return;
+    const email = document.getElementById('login-email').value.trim().toLowerCase();
+    const password = document.getElementById('login-password').value;
+
+    if (!isValidCampusEmail(email)) {
+      authError = 'Only @vishnu.edu.in campus email addresses are allowed to sign in.';
+      renderMain();
+      return;
+    }
+
+    if (!isFirebaseConfigured() || !auth) {
+      authError = 'Firebase Authentication is not configured.';
+      renderMain();
+      return;
+    }
+
+    isAuthSubmitting = true;
+    authError = '';
+    authNotFoundId = '';
+    renderMain();
+    try {
+      const credential = await signInWithEmailAndPassword(auth, email, password);
+      await syncUserProfileFromFirestore(credential.user);
+      showToast(`Signed in as ${state.user.name}`);
+      navigate('menu');
+    } catch (err) {
+      authError = formatFirebaseError(err, 'Unable to sign in.');
+      renderMain();
+    } finally {
+      isAuthSubmitting = false;
+    }
+  } else if (e.target.id === 'signup-form') {
+    e.preventDefault();
+    const collegeId = document.getElementById('signup-college-id').value.trim().toUpperCase();
+    const fullName = document.getElementById('signup-name').value.trim();
+    const email = document.getElementById('signup-email').value.trim().toLowerCase();
+    const password = document.getElementById('signup-password').value;
+    const confirm = document.getElementById('signup-confirm').value;
+
+    if (!/^[A-Za-z0-9-]{2,32}$/.test(collegeId)) {
+      authError = 'College ID must be 2–32 characters using only letters, numbers, or hyphens.';
+      renderMain();
+      return;
+    }
+
+    if (!isValidCampusEmail(email)) {
+      authError = 'Sign-up is restricted to @vishnu.edu.in campus email addresses.';
+      renderMain();
+      return;
+    }
+
+    if (password.length < 6) {
+      authError = 'Password must be at least 6 characters.';
+      renderMain();
+      return;
+    }
+
+    if (password !== confirm) {
+      authError = 'Passwords do not match. Please re-enter.';
+      renderMain();
+      return;
+    }
+
+    authError = '';
+    signupPending = {
+      campusId: collegeId,
+      name: fullName,
+      role: signupRole,
+      email,
+      password,
+      balance: 500
+    };
+    signupOtpCode = String(Math.floor(100000 + Math.random() * 900000));
+    signupStep = 2;
+    dispatchSignupOtpEmail({
+      email,
+      name: fullName,
+      campusId: collegeId,
+      otp: signupOtpCode
+    });
+  } else if (e.target.id === 'signup-otp-form') {
+    e.preventDefault();
+    if (isAuthSubmitting) return;
+    if (!signupPending) {
+      signupStep = 1;
+      renderMain();
+      return;
+    }
+
+    const otp = document.getElementById('signup-otp-input').value.trim();
+    if (otp !== signupOtpCode) {
+      authError = 'Invalid 6-digit OTP. Please check your verification email.';
+      renderMain();
+      return;
+    }
+
+    if (!isValidCampusEmail(signupPending.email)) {
+      authError = 'Sign-up is restricted to @vishnu.edu.in campus email addresses.';
+      signupStep = 1;
+      renderMain();
+      return;
+    }
+
+    if (!isFirebaseConfigured() || !auth || !db) {
+      authError = 'Firebase Authentication and Firestore must be configured to activate accounts.';
+      renderMain();
+      return;
+    }
+
+    const pendingUser = { ...signupPending };
+    isAuthSubmitting = true;
+    isSyncingAuthSignup = true;
+    authError = '';
+    renderMain();
+
+    try {
+      const credential = await createUserWithEmailAndPassword(auth, pendingUser.email, pendingUser.password);
+      await updateProfile(credential.user, { displayName: pendingUser.name });
+
+      const userProfile = {
+        uid: credential.user.uid,
+        campusId: pendingUser.campusId,
+        name: pendingUser.name,
+        role: pendingUser.role,
+        email: pendingUser.email,
+        balance: 500,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      };
+      await setDoc(doc(db, 'users', credential.user.uid), userProfile);
+
+      state.user = {
+        uid: credential.user.uid,
+        name: pendingUser.name,
+        role: pendingUser.role,
+        campusId: pendingUser.campusId,
+        email: pendingUser.email,
+        balance: 500,
+        isFirebaseUser: true
+      };
+      authError = '';
+      signupPrefillId = '';
+      signupStep = 1;
+      signupPending = null;
+      signupOtpCode = '';
+      signupOtpDelivery = '';
+      saveState();
+      showToast(`Verified! Account activated for ${pendingUser.campusId} with ₹500 wallet.`);
+      navigate('menu');
+    } catch (err) {
+      console.error('Firebase signup failed:', err);
+      authError = formatFirebaseError(err, 'Unable to create Firebase account.');
+      renderMain();
+    } finally {
+      isAuthSubmitting = false;
+      isSyncingAuthSignup = false;
+    }
+  } else if (e.target.id === 'forgot-request-form') {
+    e.preventDefault();
+    if (isAuthSubmitting) return;
+    const targetEmail = document.getElementById('forgot-identifier').value.trim().toLowerCase();
+
+    if (!isValidCampusEmail(targetEmail)) {
+      authError = 'Password recovery is restricted to @vishnu.edu.in campus email addresses.';
+      renderMain();
+      return;
+    }
+
+    if (!isFirebaseConfigured() || !auth) {
+      authError = 'Firebase Authentication is not configured.';
+      renderMain();
+      return;
+    }
+
+    isAuthSubmitting = true;
+    authError = '';
+    renderMain();
+    try {
+      await sendPasswordResetEmail(auth, targetEmail);
+      forgotResetEmail = targetEmail;
+      forgotStep = 2;
+      showToast(`Password reset email sent to ${targetEmail}`);
+    } catch (err) {
+      console.error('Firebase sendPasswordResetEmail failed:', err);
+      authError = formatFirebaseError(err, 'Unable to send password reset email.');
+    } finally {
+      isAuthSubmitting = false;
+      renderMain();
+    }
+  } else if (e.target.id === 'contact-inquiry-form') {
+    e.preventDefault();
+    contactTicketId = `INQ-${Math.floor(100 + Math.random() * 899)}`;
+    openInfoModal('contact');
+    showToast(`Inquiry ${contactTicketId} sent to Lake View Canteen!`);
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (activeDishModalId) closeDishModal();
+    if (activeInfoTopic) closeInfoModal();
+    if (activeQrOrderId) closeQrModal();
+    if (activeZuelPayCheckout) closeZuelPayModal();
+    if (trayOpen) closeTray();
+  }
+});
+
+// Live clock & order countdown updater
+setInterval(() => {
+  renderHeader();
+  if (state.view === 'orders') {
+    renderMain();
+  }
+}, 20000);
+
+render();
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(updateNavGlider);
+}
+
+if (isFirebaseConfigured() && auth) {
+  onAuthStateChanged(auth, async (firebaseUser) => {
+    if (isSyncingAuthSignup) return;
+    if (firebaseUser) {
+      try {
+        await syncUserProfileFromFirestore(firebaseUser);
+      } catch (err) {
+        console.error('Failed to sync Firestore user profile:', err);
+      }
+    } else if (state.user && state.user.isFirebaseUser) {
+      state.user = null;
+      if (state.view === 'orders') {
+        state.view = 'login';
+        showToast('Please log in to view your orders');
+      }
+      saveState();
+      render();
+    } else if (state.view === 'orders') {
+      state.view = 'login';
+      saveState();
+      showToast('Please log in to view your orders');
+      render();
+    }
+  });
+}

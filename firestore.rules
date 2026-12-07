@@ -1,0 +1,360 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // This security rules file assumes the following data structures
+    // for the Canoe and Cuisine (Sri Vishnu Educational Society)
+    // campus canteen web application:
+    //
+    // Collection: dishes
+    // Document ID: {dishId} (e.g., "masala-dosa")
+    // Fields:
+    //   - id: string (optional, 1..64 chars, must match dishId if present)
+    //   - name: string (required, 1..120 chars)
+    //   - category: string (required, 1..60 chars)
+    //   - price: number (required, > 0 and <= 10000)
+    //   - waitMinutes: int (required, >= 0 and <= 180)
+    //   - image: string (required, 1..300 chars, https/http URL or ./assets/dishes/ path)
+    //   - description: string (required, 1..1000 chars)
+    //   - ingredients: list<string> (required, 1..30 items)
+    //   - allergens: list<string> (required, 0..10 items from allowed allergen set)
+    //   - dietary: list<string> (required, 0..10 items from allowed dietary set)
+    //   - available: bool (required)
+    //   - gradient: string (optional, <= 250 chars)
+    //
+    // Collection: users
+    // Document ID: {userId} (must match request.auth.uid)
+    // Fields:
+    //   - uid: string (optional, 1..128 chars, immutable, must equal userId)
+    //   - campusId: string (required, immutable, 2..32 chars, alphanumeric/hyphen)
+    //   - name: string (required, 1..100 chars)
+    //   - role: string (required, immutable for non-admin, must be 'Student' or 'Faculty')
+    //   - email: string (required, valid @vishnu.edu.in email matching auth token for non-admin, <= 120 chars)
+    //   - balance: number (required, >= 0 and <= 50000; on create 0 or 500 for non-admin;
+    //              non-admin updates cannot increase balance to prevent inflation)
+    //   - createdAt: timestamp (optional, immutable)
+    //   - updatedAt: timestamp (optional, recent timestamp on write)
+    //
+    // Collection: orders
+    // Document ID: {orderId} (auto-ID or token e.g., "CR-501")
+    // Fields (all required; only status & approvedAt may change on update):
+    //   - id: string (required, immutable, 1..32 chars)
+    //   - uid: string (required, immutable, 1..128 chars, must equal request.auth.uid on create)
+    //   - campusId: string (required, immutable, 2..32 chars, alphanumeric/hyphen)
+    //   - createdAt: timestamp or int epoch ms (required, immutable, recent on create)
+    //   - arrivalTimeMs: int (required, immutable, epoch ms within [now-1m, now+24h] on create)
+    //   - waitMinutes: int (required, immutable, 0..180)
+    //   - slotLabel: string (required, immutable, 1..80 chars)
+    //   - counter: string (required, immutable, 1..80 chars)
+    //   - status: string (required; initial 'Paid', 'Preparing', or 'Scheduled';
+    //             transitions to 'Preparing', 'Ready for Pickup', or 'Approved & Picked Up')
+    //   - approvedAt: null, timestamp, or int epoch ms (required; null until 'Approved & Picked Up')
+    //   - paymentMethod: string (required, immutable, 1..60 chars)
+    //   - transactionId: string (required, immutable, 1..64 chars)
+    //   - total: number (required, immutable, > 0 and <= 100000)
+    //   - items: list<map> (required, immutable, 1..50 items; each item has name, qty, price)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.admin == true;
+    }
+
+    function isStaff() {
+      return isAuthenticated() && request.auth.token.staff == true;
+    }
+
+    function isAdminOrStaff() {
+      return isAdmin() || isStaff();
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isNumber(val) {
+      return val is int || val is float;
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 120 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@vishnu\\.edu\\.in$");
+    }
+
+    function hasValidCampusAuthEmail(email) {
+      return 'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.matches("^[a-zA-Z0-9._%+-]+@vishnu\\.edu\\.in$") &&
+        email.lower() == request.auth.token.email.lower();
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 300 &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidDishImage(img) {
+      return img is string &&
+        img.size() >= 1 &&
+        img.size() <= 300 &&
+        !img.matches(".*\\.\\..*") &&
+        (isValidUrl(img) || img.matches("^\\./assets/dishes/[a-zA-Z0-9._-]+$"));
+    }
+
+    function isRecent(time) {
+      return time is timestamp &&
+        time > request.time - duration.value(5, 'm') &&
+        time <= request.time;
+    }
+
+    function isRecentEpochMs(ms) {
+      return ms is int &&
+        ms >= request.time.toMillis() - 300000 &&
+        ms <= request.time.toMillis() + 60000;
+    }
+
+    function isValidTimestampOrEpochMs(val) {
+      return isRecent(val) || isRecentEpochMs(val);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidDish(data, dishId) {
+      let allowedFields = [
+        'id', 'name', 'category', 'price', 'waitMinutes',
+        'image', 'description', 'ingredients', 'allergens',
+        'dietary', 'available', 'gradient'
+      ];
+      let requiredFields = [
+        'name', 'category', 'price', 'waitMinutes',
+        'image', 'description', 'ingredients', 'allergens',
+        'dietary', 'available'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(requiredFields) &&
+        (!('id' in data) || (data.id is string && data.id == dishId && data.id.size() >= 1 && data.id.size() <= 64)) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        isNumber(data.price) && data.price > 0 && data.price <= 10000 &&
+        data.waitMinutes is int && data.waitMinutes >= 0 && data.waitMinutes <= 180 &&
+        isValidDishImage(data.image) &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 1000 &&
+        data.ingredients is list && data.ingredients.size() >= 1 && data.ingredients.size() <= 30 &&
+        data.ingredients[0] is string && data.ingredients[0].size() >= 1 && data.ingredients[0].size() <= 80 &&
+        data.allergens is list && data.allergens.size() <= 10 &&
+        data.allergens.hasOnly(['Dairy', 'Gluten', 'Tree Nuts', 'Sesame', 'Mustard', 'Peanuts', 'Soy']) &&
+        data.dietary is list && data.dietary.size() <= 10 &&
+        data.dietary.hasOnly(['Vegetarian', 'Vegan', 'Gluten-Free', 'High Protein', 'Jain']) &&
+        data.available is bool &&
+        (!('gradient' in data) || (data.gradient is string && data.gradient.size() <= 250));
+    }
+
+    function isValidUser(data, userId) {
+      let allowedFields = [
+        'uid', 'campusId', 'name', 'role', 'email',
+        'balance', 'createdAt', 'updatedAt'
+      ];
+      let requiredFields = ['campusId', 'name', 'role', 'email', 'balance'];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(requiredFields) &&
+        (!('uid' in data) || (data.uid is string && data.uid == userId && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
+        data.campusId is string && data.campusId.size() >= 2 && data.campusId.size() <= 32 &&
+        data.campusId.matches("^[A-Za-z0-9-]+$") &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.role in ['Student', 'Faculty'] &&
+        isValidEmail(data.email) &&
+        isNumber(data.balance) && data.balance >= 0 && data.balance <= 50000 &&
+        (!('createdAt' in data) || data.createdAt is timestamp) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidOrderItem(item) {
+      return item is map &&
+        item.keys().hasAll(['name', 'qty', 'price']) &&
+        item.keys().hasOnly(['id', 'dishId', 'name', 'qty', 'price']) &&
+        (!('id' in item) || (item.id is string && item.id.size() >= 1 && item.id.size() <= 64)) &&
+        (!('dishId' in item) || (item.dishId is string && item.dishId.size() >= 1 && item.dishId.size() <= 64)) &&
+        item.name is string && item.name.size() >= 1 && item.name.size() <= 120 &&
+        item.qty is int && item.qty >= 1 && item.qty <= 50 &&
+        isNumber(item.price) && item.price > 0 && item.price <= 10000;
+    }
+
+    function isValidOrder(data) {
+      let allowedFields = [
+        'id', 'uid', 'campusId', 'createdAt', 'arrivalTimeMs',
+        'waitMinutes', 'slotLabel', 'counter', 'status', 'approvedAt',
+        'paymentMethod', 'transactionId', 'total', 'items'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(allowedFields) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 32 &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.campusId is string && data.campusId.size() >= 2 && data.campusId.size() <= 32 &&
+        data.campusId.matches("^[A-Za-z0-9-]+$") &&
+        (data.createdAt is timestamp || (data.createdAt is int && data.createdAt > 0)) &&
+        data.arrivalTimeMs is int && data.arrivalTimeMs > 0 &&
+        data.waitMinutes is int && data.waitMinutes >= 0 && data.waitMinutes <= 180 &&
+        data.slotLabel is string && data.slotLabel.size() >= 1 && data.slotLabel.size() <= 80 &&
+        data.counter is string && data.counter.size() >= 1 && data.counter.size() <= 80 &&
+        data.status in ['Paid', 'Preparing', 'Scheduled', 'Ready for Pickup', 'Approved & Picked Up'] &&
+        (
+          (
+            data.status == 'Approved & Picked Up' &&
+            data.approvedAt != null &&
+            (data.approvedAt is timestamp || (data.approvedAt is int && data.approvedAt > 0))
+          ) ||
+          (
+            data.status != 'Approved & Picked Up' &&
+            data.approvedAt == null
+          )
+        ) &&
+        data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 60 &&
+        data.transactionId is string && data.transactionId.size() >= 1 && data.transactionId.size() <= 64 &&
+        isNumber(data.total) && data.total > 0 && data.total <= 100000 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 &&
+        isValidOrderItem(data.items[0]);
+    }
+
+    function isValidStaffOrderTransition() {
+      let prev = resource.data.status;
+      let next = request.resource.data.status;
+      return (
+        (prev == 'Paid' && next in ['Preparing', 'Ready for Pickup', 'Approved & Picked Up']) ||
+        (prev == 'Scheduled' && next in ['Preparing', 'Ready for Pickup', 'Approved & Picked Up']) ||
+        (prev == 'Preparing' && next in ['Ready for Pickup', 'Approved & Picked Up']) ||
+        (prev == 'Ready for Pickup' && next == 'Approved & Picked Up')
+      ) && (
+        next != 'Approved & Picked Up' ||
+        isValidTimestampOrEpochMs(request.resource.data.approvedAt)
+      );
+    }
+
+    function isValidUserQrPickupTransition() {
+      return resource.data.status in ['Paid', 'Preparing', 'Scheduled', 'Ready for Pickup'] &&
+        request.resource.data.status == 'Approved & Picked Up' &&
+        isValidTimestampOrEpochMs(request.resource.data.approvedAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Menu items: explicitly public read-only catalog (contains no PII);
+    // writes restricted to admin/staff custom claims with strict schema validation.
+    match /dishes/{dishId} {
+      allow read: if true;
+      allow create, update: if isAdminOrStaff() && isValidDish(request.resource.data, dishId);
+      allow delete: if isAdminOrStaff();
+    }
+
+    // Campus user profiles & prepaid wallet balance:
+    // Strictly isolated per owner (no blanket reads, prevents PII exposure).
+    // Regular clients can only hold 'Student' or 'Faculty' roles and cannot
+    // arbitrarily inflate their wallet balance on create or update.
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isValidUser(request.resource.data, userId) &&
+        (
+          (
+            isOwner(userId) &&
+            uidUnchanged() &&
+            hasValidCampusAuthEmail(request.resource.data.email) &&
+            (request.resource.data.balance == 0 || request.resource.data.balance == 500) &&
+            (!('createdAt' in request.resource.data) || isRecent(request.resource.data.createdAt)) &&
+            (!('updatedAt' in request.resource.data) || isRecent(request.resource.data.updatedAt))
+          ) ||
+          isAdmin()
+        );
+      allow update: if isValidUser(request.resource.data, userId) &&
+        uidNotModified() &&
+        (
+          (
+            isOwner(userId) &&
+            areImmutableFieldsUnchanged(['uid', 'campusId', 'role', 'createdAt']) &&
+            hasValidCampusAuthEmail(request.resource.data.email) &&
+            request.resource.data.balance <= resource.data.balance &&
+            (!('updatedAt' in request.resource.data) || isRecent(request.resource.data.updatedAt))
+          ) ||
+          isAdmin()
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Prepaid canteen orders:
+    // Signed-in users can read & create their own orders and complete QR pickup
+    // confirmation (transitioning status to 'Approved & Picked Up' once).
+    // Staff/admin can read all orders and advance preparation/pickup statuses.
+    match /orders/{orderId} {
+      allow read: if isDocOwner() || isAdminOrStaff();
+      allow create: if isAuthenticated() &&
+        isValidOrder(request.resource.data) &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.status in ['Paid', 'Preparing', 'Scheduled'] &&
+        request.resource.data.approvedAt == null &&
+        isValidTimestampOrEpochMs(request.resource.data.createdAt) &&
+        request.resource.data.arrivalTimeMs >= request.time.toMillis() - 60000 &&
+        request.resource.data.arrivalTimeMs <= request.time.toMillis() + 86400000;
+      allow update: if isValidOrder(request.resource.data) &&
+        areImmutableFieldsUnchanged([
+          'id', 'uid', 'campusId', 'createdAt', 'arrivalTimeMs',
+          'waitMinutes', 'slotLabel', 'counter', 'paymentMethod',
+          'transactionId', 'total', 'items'
+        ]) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'approvedAt']) &&
+        resource.data.status != 'Approved & Picked Up' &&
+        (
+          (isAdminOrStaff() && isValidStaffOrderTransition()) ||
+          (isDocOwner() && isValidUserQrPickupTransition())
+        );
+      allow delete: if false;
+    }
+
+    // Default deny for all other paths and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
