@@ -284,10 +284,9 @@ function showWalletProcessingOverlay({ amount, sessionId, stage }) {
         ${stage || 'Waiting for secure ZuelPay merchant verification callback...'}
       </p>
     </div>
-    ${
-      sessionId
-        ? `<div style="font-size: 11.5px; color: var(--ink-muted);">Session Ref: <strong>${sessionId}</strong></div>`
-        : ''
+    ${sessionId
+      ? `<div style="font-size: 11.5px; color: var(--ink-muted);">Session Ref: <strong>${sessionId}</strong></div>`
+      : ''
     }
   `;
 
@@ -404,37 +403,48 @@ async function handleWalletTopUp(amount = 500) {
 
 async function dispatchSignupOtpEmail({ email, name, campusId }) {
   signupOtpDelivery = 'sending';
+  authError = '';
   if (state.view === 'signup' && signupStep === 2) {
     renderMain();
   }
+
+  let res;
+  let data = {};
   try {
-    const res = await fetch(`${API_BASE_URL}/api/send-otp`, {
+    res = await fetch(`${API_BASE_URL}/api/send-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, name, campusId })
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.success !== true) {
-      signupOtpDelivery = 'error';
-      authError = data.error || data.details || 'Could not dispatch verification OTP email.';
-      if (state.view === 'signup' && signupStep === 2) {
-        renderMain();
-      }
-      return;
-    }
-    signupOtpDelivery = 'sent';
-    authError = '';
-    if (state.view === 'signup' && signupStep === 2) {
-      renderMain();
-    }
-    showToast(data.message || `6-digit OTP emailed to ${email}`);
-  } catch {
+    data = await res.json().catch(() => ({}));
+  } catch (err) {
     signupOtpDelivery = 'error';
-    authError = 'Could not reach the OTP email server (/api/send-otp). Please try again shortly.';
+    authError = err?.message
+      ? `Could not reach the OTP email server (/api/send-otp): ${err.message}`
+      : 'Could not reach the OTP email server (/api/send-otp). Please try again shortly.';
     if (state.view === 'signup' && signupStep === 2) {
       renderMain();
     }
+    return;
   }
+
+  if (!res.ok || (data.success !== true && data.ok !== true)) {
+    signupOtpDelivery = 'error';
+    authError = data.details
+      ? `${data.error || 'Could not dispatch verification OTP email'}: ${data.details}`
+      : data.error || 'Could not dispatch verification OTP email.';
+    if (state.view === 'signup' && signupStep === 2) {
+      renderMain();
+    }
+    return;
+  }
+
+  signupOtpDelivery = 'sent';
+  authError = '';
+  if (state.view === 'signup' && signupStep === 2) {
+    renderMain();
+  }
+  showToast(data.message || `6-digit OTP emailed to ${email}`);
 }
 
 function saveState() {
@@ -717,8 +727,8 @@ function renderWelcomeView() {
 
         <div class="showcase-list">
           ${featured
-            .map(
-              (dish) => `
+      .map(
+        (dish) => `
             <div class="showcase-dish" style="background: ${dish.gradient}" data-open-dish="${dish.id}">
               <div class="showcase-dish-left">
                 <img class="showcase-thumb" src="${dish.image}" alt="${dish.name}" />
@@ -730,8 +740,8 @@ function renderWelcomeView() {
               <span class="price-tag">${formatMoney(dish.price)}</span>
             </div>
           `
-            )
-            .join('')}
+      )
+      .join('')}
         </div>
       </div>
     </section>
@@ -851,15 +861,14 @@ function renderMenuView() {
         <span style="font-size: 13px; font-weight: 700;">Pickup Schedule:</span>
         <select id="slot-select" class="slot-select" aria-label="Choose pickup schedule">
           ${PICKUP_SLOTS.map(
-            (s) => `<option value="${s.id}" ${state.selectedSlot === s.id ? 'selected' : ''}>${s.label}</option>`
-          ).join('')}
+    (s) => `<option value="${s.id}" ${state.selectedSlot === s.id ? 'selected' : ''}>${s.label}</option>`
+  ).join('')}
           <option value="custom" ${state.selectedSlot === 'custom' ? 'selected' : ''}>Custom Time...</option>
         </select>
-        ${
-          state.selectedSlot === 'custom'
-            ? `<input id="custom-time-input" class="slot-select" type="time" value="${state.customTime}" aria-label="Custom pickup time" />`
-            : ''
-        }
+        ${state.selectedSlot === 'custom'
+      ? `<input id="custom-time-input" class="slot-select" type="time" value="${state.customTime}" aria-label="Custom pickup time" />`
+      : ''
+    }
       </div>
       <div class="arrival-summary">
         <span>Prep + Queue Wait: <strong>${estimate.waitMinutes} min</strong></span>
@@ -871,19 +880,19 @@ function renderMenuView() {
       <div class="controls-top">
         <div class="category-pills">
           ${categories
-            .map(
-              (cat) => `
+      .map(
+        (cat) => `
             <button class="pill-btn ${state.category === cat ? 'active' : ''}" data-category="${cat}">${cat}</button>
           `
-            )
-            .join('')}
+      )
+      .join('')}
         </div>
       </div>
 
       <div class="allergen-bar">
         <span class="allergen-bar-label">Flag my allergens:</span>
         ${ALLERGENS.map(
-          (allergen) => `
+        (allergen) => `
           <button
             class="allergen-chip ${state.avoidAllergens.includes(allergen) ? 'selected' : ''}"
             data-toggle-allergen="${allergen}"
@@ -891,7 +900,7 @@ function renderMenuView() {
             ${allergen}
           </button>
         `
-        ).join('')}
+      ).join('')}
         <label class="hide-toggle">
           <input id="hide-flagged-checkbox" type="checkbox" ${state.hideFlagged ? 'checked' : ''} />
           <span>Hide flagged dishes</span>
@@ -899,16 +908,15 @@ function renderMenuView() {
       </div>
     </div>
 
-    ${
-      filtered.length === 0
-        ? `<div class="empty-state"><h3>No matching dishes</h3><p>Try clearing your search or allergen filters.</p></div>`
-        : `<div class="dish-grid">
+    ${filtered.length === 0
+      ? `<div class="empty-state"><h3>No matching dishes</h3><p>Try clearing your search or allergen filters.</p></div>`
+      : `<div class="dish-grid">
             ${filtered
-              .map((dish) => {
-                const qty = state.cart[dish.id] || 0;
-                const matchedAllergens = dish.allergens.filter((a) => state.avoidAllergens.includes(a));
-                const isFlagged = matchedAllergens.length > 0;
-                return `
+        .map((dish) => {
+          const qty = state.cart[dish.id] || 0;
+          const matchedAllergens = dish.allergens.filter((a) => state.avoidAllergens.includes(a));
+          const isFlagged = matchedAllergens.length > 0;
+          return `
                   <article class="dish-card ${isFlagged ? 'allergen-flagged' : ''}" style="background: ${dish.gradient}">
                     <div>
                       <div class="dish-media" data-open-dish="${dish.id}">
@@ -938,36 +946,34 @@ function renderMenuView() {
                           <strong>Ingredients:</strong> ${dish.ingredients.join(', ')}
                         </div>
                         <div class="allergen-tags">
-                          ${
-                            dish.allergens.length === 0
-                              ? `<span class="allergen-pill safe">No Major Allergens</span>`
-                              : dish.allergens
-                                  .map((a) => {
-                                    const danger = state.avoidAllergens.includes(a);
-                                    return `<span class="allergen-pill ${danger ? 'danger' : ''}">${danger ? '⚠ ' : ''}${a}</span>`;
-                                  })
-                                  .join('')
-                          }
+                          ${dish.allergens.length === 0
+              ? `<span class="allergen-pill safe">No Major Allergens</span>`
+              : dish.allergens
+                .map((a) => {
+                  const danger = state.avoidAllergens.includes(a);
+                  return `<span class="allergen-pill ${danger ? 'danger' : ''}">${danger ? '⚠ ' : ''}${a}</span>`;
+                })
+                .join('')
+            }
                         </div>
                       </div>
 
                       <div class="dish-footer">
                         <button class="details-link" data-open-dish="${dish.id}">Ingredients & Allergens</button>
-                        ${
-                          qty === 0
-                            ? `<button class="btn btn-primary btn-sm" data-add-dish="${dish.id}">+ Add</button>`
-                            : `<div class="qty-stepper">
+                        ${qty === 0
+              ? `<button class="btn btn-primary btn-sm" data-add-dish="${dish.id}">+ Add</button>`
+              : `<div class="qty-stepper">
                                 <button class="qty-btn" data-dec-dish="${dish.id}" aria-label="Decrease quantity">−</button>
                                 <span class="qty-val">${qty}</span>
                                 <button class="qty-btn" data-inc-dish="${dish.id}" aria-label="Increase quantity">+</button>
                               </div>`
-                        }
+            }
                       </div>
                     </div>
                   </article>
                 `;
-              })
-              .join('')}
+        })
+        .join('')}
           </div>`
     }
   `;
@@ -1030,27 +1036,25 @@ function renderLoginView() {
   return `
     <section class="login-wrapper">
       ${renderAuthBrandSide(
-        'Prepaid meals, synced with your class schedule.',
-        'Sign in with your Sri Vishnu campus ID to pay via UPI, Card, or Campus Wallet and confirm pickups via counter QR scan.'
-      )}
+    'Prepaid meals, synced with your class schedule.',
+    'Sign in with your Sri Vishnu campus ID to pay via UPI, Card, or Campus Wallet and confirm pickups via counter QR scan.'
+  )}
 
       <div class="login-form-side">
         <p class="eyebrow">CAMPUS SSO</p>
         <h1>Sign in to Canteen</h1>
         <p class="form-sub">Sign in with your registered @vishnu.edu.in campus email and password.</p>
 
-        ${
-          authError
-            ? `<div class="auth-alert error">
+        ${authError
+      ? `<div class="auth-alert error">
                 <span>${authError}</span>
-                ${
-                  authNotFoundId
-                    ? `<button type="button" class="auth-link" style="text-align: left;" data-signup-prefill="${authNotFoundId.replace(/"/g, '&quot;')}">First-time user? Set password for ${authNotFoundId} →</button>`
-                    : ''
-                }
+                ${authNotFoundId
+        ? `<button type="button" class="auth-link" style="text-align: left;" data-signup-prefill="${authNotFoundId.replace(/"/g, '&quot;')}">First-time user? Set password for ${authNotFoundId} →</button>`
+        : ''
+      }
               </div>`
-            : ''
-        }
+      : ''
+    }
 
         <form id="login-form">
           <div class="field-group">
@@ -1098,26 +1102,24 @@ function renderSignupView() {
   return `
     <section class="login-wrapper">
       ${renderAuthBrandSide(
-        'First-time setup with your College ID.',
-        'Verify your Sri Vishnu roll number or faculty ID via OTP and set your own password for prepaid orders.'
-      )}
+    'First-time setup with your College ID.',
+    'Verify your Sri Vishnu roll number or faculty ID via OTP and set your own password for prepaid orders.'
+  )}
 
       <div class="login-form-side">
         <p class="eyebrow">FIRST-TIME REGISTRATION</p>
         <h1>Sign up with College ID</h1>
         <p class="form-sub">
-          ${
-            signupStep === 1
-              ? 'Step 1 of 2: Enter your College ID, set a password, and request your verification OTP.'
-              : 'Step 2 of 2: Enter the 6-digit OTP sent to your campus email to activate your ₹500 starter wallet.'
-          }
+          ${signupStep === 1
+      ? 'Step 1 of 2: Enter your College ID, set a password, and request your verification OTP.'
+      : 'Step 2 of 2: Enter the 6-digit OTP sent to your campus email to activate your ₹500 starter wallet.'
+    }
         </p>
 
         ${authError ? `<div class="auth-alert error"><span>${authError}</span></div>` : ''}
 
-        ${
-          signupStep === 1
-            ? `
+        ${signupStep === 1
+      ? `
               <form id="signup-form">
                 <div class="field-group">
                   <label>Campus Role</label>
@@ -1172,19 +1174,21 @@ function renderSignupView() {
                 <button type="submit" class="btn btn-primary btn-lg" style="width: 100%;">Send Verification OTP</button>
               </form>
             `
-            : `
-              <div class="auth-alert info">
-                <span>
-                  ${
-                    signupOtpDelivery === 'sending'
-                      ? `Sending 6-digit verification OTP to <strong>${signupPending.email}</strong>...`
-                      : signupOtpDelivery === 'error'
-                        ? `Could not confirm OTP delivery to <strong>${signupPending.email}</strong>. Click Resend OTP to retry.`
-                        : `Verification OTP emailed to <strong>${signupPending.email}</strong> (ID: <strong>${signupPending.campusId}</strong>)`
-                  }
-                </span>
-                <span>Check your inbox for the 6-digit verification code.</span>
-              </div>
+      : `
+              ${signupOtpDelivery === 'error'
+        ? ''
+        : `
+                    <div class="auth-alert info">
+                      <span>
+                        ${signupOtpDelivery === 'sending'
+          ? `Sending 6-digit verification OTP to <strong>${signupPending.email}</strong>...`
+          : `Verification OTP emailed to <strong>${signupPending.email}</strong> (ID: <strong>${signupPending.campusId}</strong>)`
+        }
+                      </span>
+                      <span>Check your inbox for the 6-digit verification code.</span>
+                    </div>
+                  `
+      }
 
               <form id="signup-otp-form">
                 <div class="field-group">
@@ -1203,7 +1207,7 @@ function renderSignupView() {
                 </div>
               </form>
             `
-        }
+    }
 
         <div class="auth-switch-bar">
           <span>Already have a password?</span>
@@ -1218,26 +1222,24 @@ function renderForgotView() {
   return `
     <section class="login-wrapper">
       ${renderAuthBrandSide(
-        'Reset your campus dining password.',
-        'Receive a Firebase password reset link in your registered campus email to set a fresh password.'
-      )}
+    'Reset your campus dining password.',
+    'Receive a Firebase password reset link in your registered campus email to set a fresh password.'
+  )}
 
       <div class="login-form-side">
         <p class="eyebrow">ACCOUNT RECOVERY</p>
         <h1>Forgot Password</h1>
         <p class="form-sub">
-          ${
-            forgotStep === 1
-              ? 'Enter your registered @vishnu.edu.in email to receive a password reset link.'
-              : 'A Firebase password reset link has been sent to your registered email address.'
-          }
+          ${forgotStep === 1
+      ? 'Enter your registered @vishnu.edu.in email to receive a password reset link.'
+      : 'A Firebase password reset link has been sent to your registered email address.'
+    }
         </p>
 
         ${authError ? `<div class="auth-alert error"><span>${authError}</span></div>` : ''}
 
-        ${
-          forgotStep === 1
-            ? `
+        ${forgotStep === 1
+      ? `
               <form id="forgot-request-form">
                 <div class="field-group">
                   <label for="forgot-identifier">Campus Email (@vishnu.edu.in)</label>
@@ -1256,7 +1258,7 @@ function renderForgotView() {
                 </button>
               </form>
             `
-            : `
+      : `
               <div class="auth-alert info">
                 <span>
                   Password reset email sent to <strong>${forgotResetEmail}</strong>
@@ -1269,7 +1271,7 @@ function renderForgotView() {
                 <button type="button" class="btn btn-primary btn-lg" style="flex: 1;" data-nav="login">Back to Sign In</button>
               </div>
             `
-        }
+    }
 
         <div class="auth-switch-bar">
           <button type="button" class="auth-link" data-nav="login">← Back to Sign In</button>
@@ -1291,33 +1293,32 @@ function renderOrdersView() {
       <button class="btn btn-primary" data-nav="menu">+ New Prepaid Order</button>
     </div>
 
-    ${
-      state.orders.length === 0
-        ? `<div class="empty-state"><h3>No active prepaid orders</h3><p>Schedule a dish from the menu to pay online and track food arrival here.</p></div>`
-        : `<div class="orders-grid">
+    ${state.orders.length === 0
+      ? `<div class="empty-state"><h3>No active prepaid orders</h3><p>Schedule a dish from the menu to pay online and track food arrival here.</p></div>`
+      : `<div class="orders-grid">
             ${state.orders
-              .map((order) => {
-                const isApproved = order.status === 'Approved & Picked Up';
-                const remainingMs = order.arrivalTimeMs - now;
-                const remainingMins = Math.max(0, Math.ceil(remainingMs / 60000));
-                const isReady = !isApproved && (remainingMins === 0 || order.status === 'Ready for Pickup');
+        .map((order) => {
+          const isApproved = order.status === 'Approved & Picked Up';
+          const remainingMs = order.arrivalTimeMs - now;
+          const remainingMins = Math.max(0, Math.ceil(remainingMs / 60000));
+          const isReady = !isApproved && (remainingMins === 0 || order.status === 'Ready for Pickup');
 
-                let statusLabel = order.status;
-                let statusClass = 'preparing';
-                if (isApproved) {
-                  statusLabel = 'Approved & Picked Up ✓';
-                  statusClass = 'approved';
-                } else if (order.status === 'Paid') {
-                  statusLabel = 'Paid ✓';
-                  statusClass = 'paid';
-                } else if (isReady) {
-                  statusLabel = 'Ready at Counter';
-                  statusClass = 'ready';
-                } else if (order.status === 'Scheduled') {
-                  statusClass = 'scheduled';
-                }
+          let statusLabel = order.status;
+          let statusClass = 'preparing';
+          if (isApproved) {
+            statusLabel = 'Approved & Picked Up ✓';
+            statusClass = 'approved';
+          } else if (order.status === 'Paid') {
+            statusLabel = 'Paid ✓';
+            statusClass = 'paid';
+          } else if (isReady) {
+            statusLabel = 'Ready at Counter';
+            statusClass = 'ready';
+          } else if (order.status === 'Scheduled') {
+            statusClass = 'scheduled';
+          }
 
-                return `
+          return `
                   <article class="order-card">
                     <div class="order-card-head">
                       <div>
@@ -1344,17 +1345,16 @@ function renderOrdersView() {
 
                     <ul class="order-items-list">
                       ${order.items
-                        .map((item) => `<li>${item.qty}× ${item.name} — ${formatMoney(item.price * item.qty)}</li>`)
-                        .join('')}
+              .map((item) => `<li>${item.qty}× ${item.name} — ${formatMoney(item.price * item.qty)}</li>`)
+              .join('')}
                     </ul>
 
                     <div class="payment-meta-line">
                       Paid via ${order.paymentMethod || 'Online UPI'} · Ref: ${order.transactionId || 'PAY-704120'}
                     </div>
 
-                    ${
-                      isApproved
-                        ? `
+                    ${isApproved
+              ? `
                           <div class="order-qr-bar">
                             <div>
                               <strong style="font-size: 13px; color: #047857;">Canteen Handover Approved</strong>
@@ -1365,7 +1365,7 @@ function renderOrdersView() {
                             <span class="status-pill approved">Verified ✓</span>
                           </div>
                         `
-                        : `
+              : `
                           <div class="order-qr-bar">
                             <div class="mini-qr-box">
                               ${generateQrSvg(`VISHNU:${order.id}:${order.counter}`)}
@@ -1381,20 +1381,19 @@ function renderOrdersView() {
                                 <button class="btn btn-primary btn-sm" data-open-qr="${order.id}">
                                   ${ICONS.qr}<span>Scan Counter QR</span>
                                 </button>
-                                ${
-                                  !isReady
-                                    ? `<button class="btn btn-secondary btn-sm" data-mark-ready="${order.id}">Mark Ready (Sim)</button>`
-                                    : ''
-                                }
+                                ${!isReady
+                ? `<button class="btn btn-secondary btn-sm" data-mark-ready="${order.id}">Mark Ready (Sim)</button>`
+                : ''
+              }
                               </div>
                             </div>
                           </div>
                         `
-                    }
+            }
                   </article>
                 `;
-              })
-              .join('')}
+        })
+        .join('')}
           </div>`
     }
   `;
@@ -1510,13 +1509,13 @@ function renderTray() {
         <div class="upi-selection-row">
           <div class="upi-apps">
             ${UPI_PRIMARY_APPS.map(
-              (app) => `
+      (app) => `
               <button type="button" class="upi-app-pill ${state.upiApp === app.id ? 'active' : ''}" data-upi-app="${app.id}">
                 <span class="upi-brand-icon">${app.icon}</span>
                 <span>${app.label}</span>
               </button>
             `
-            ).join('')}
+    ).join('')}
           </div>
           <button
             id="other-upi-apps-btn"
@@ -1527,21 +1526,20 @@ function renderTray() {
             <span>Other Wallets/Apps</span>
           </button>
         </div>
-        ${
-          showOtherUpiApps || UPI_OTHER_APPS.includes(state.upiApp)
-            ? `
+        ${showOtherUpiApps || UPI_OTHER_APPS.includes(state.upiApp)
+        ? `
               <div class="upi-extra-apps">
                 ${UPI_OTHER_APPS.map(
-                  (appName) => `
+          (appName) => `
                   <button type="button" class="upi-app-pill ${state.upiApp === appName ? 'active' : ''}" data-upi-app="${appName}">
                     <span>${appName}</span>
                   </button>
                 `
-                ).join('')}
+        ).join('')}
               </div>
             `
-            : ''
-        }
+        : ''
+      }
         <input id="upi-id-input" class="text-input" type="text" value="${state.upiId}" placeholder="yourname@okaxis (optional for QR/Intent)" />
         <div style="font-size: 11px; color: var(--ink-muted);">
           Generates a ZuelPay UPI Deep Link &amp; Dynamic Collection QR on checkout.
@@ -1567,11 +1565,10 @@ function renderTray() {
           <span>Campus Wallet Balance</span>
           <strong>${state.user ? formatMoney(state.user.balance) : 'Sign in required'}</strong>
         </div>
-        ${
-          state.user
-            ? `<button id="drawer-topup-btn" type="button" class="btn btn-secondary btn-sm" ${isToppingUp ? 'disabled' : ''}>${isToppingUp ? 'Processing ₹500 Top-Up...' : '+ ₹500 Top-Up'}</button>`
-            : ''
-        }
+        ${state.user
+        ? `<button id="drawer-topup-btn" type="button" class="btn btn-secondary btn-sm" ${isToppingUp ? 'disabled' : ''}>${isToppingUp ? 'Processing ₹500 Top-Up...' : '+ ₹500 Top-Up'}</button>`
+        : ''
+      }
       </div>
     `;
   }
@@ -1579,8 +1576,8 @@ function renderTray() {
   body.innerHTML = `
     <div style="display: flex; flex-direction: column; gap: 10px;">
       ${items
-        .map(
-          (item) => `
+      .map(
+        (item) => `
         <div class="tray-item">
           <div class="tray-item-left">
             <img class="tray-item-thumb" src="${item.image}" alt="${item.name}" />
@@ -1598,16 +1595,16 @@ function renderTray() {
           </div>
         </div>
       `
-        )
-        .join('')}
+      )
+      .join('')}
     </div>
 
     <div class="field-group" style="margin-bottom: 0;">
       <label for="drawer-slot-select">Pickup Window</label>
       <select id="drawer-slot-select" class="text-input">
         ${PICKUP_SLOTS.map(
-          (s) => `<option value="${s.id}" ${state.selectedSlot === s.id ? 'selected' : ''}>${s.label}</option>`
-        ).join('')}
+        (s) => `<option value="${s.id}" ${state.selectedSlot === s.id ? 'selected' : ''}>${s.label}</option>`
+      ).join('')}
         <option value="custom" ${state.selectedSlot === 'custom' ? 'selected' : ''}>Custom Time</option>
       </select>
     </div>
@@ -1642,22 +1639,20 @@ function renderTray() {
 
     ${paymentPanelHtml}
 
-    ${
-      state.user
-        ? `
+    ${state.user
+      ? `
           <button id="place-prepaid-order-btn" class="btn btn-primary btn-lg" ${insufficientWallet || isProcessingPayment ? 'disabled' : ''}>
-            ${
-              isProcessingPayment
-                ? state.paymentMethod === 'wallet'
-                  ? 'Processing Campus Wallet...'
-                  : 'Initiating ZuelPay Session...'
-                : insufficientWallet
-                  ? 'Top Up Wallet or Use UPI/Card'
-                  : `Pay ${formatMoney(subtotal)} Online & Schedule`
-            }
+            ${isProcessingPayment
+        ? state.paymentMethod === 'wallet'
+          ? 'Processing Campus Wallet...'
+          : 'Initiating ZuelPay Session...'
+        : insufficientWallet
+          ? 'Top Up Wallet or Use UPI/Card'
+          : `Pay ${formatMoney(subtotal)} Online & Schedule`
+      }
           </button>
         `
-        : `
+      : `
           <button id="drawer-login-btn" class="btn btn-primary btn-lg">Sign In to Pay & Schedule</button>
         `
     }
@@ -1700,16 +1695,15 @@ function openDishModal(dishId) {
       <div class="info-block">
         <h4>Allergic Substances</h4>
         <div class="allergen-tags">
-          ${
-            dish.allergens.length === 0
-              ? `<span class="allergen-pill safe">Free of major allergens</span>`
-              : dish.allergens
-                  .map((a) => {
-                    const flagged = state.avoidAllergens.includes(a);
-                    return `<span class="allergen-pill ${flagged ? 'danger' : ''}">${flagged ? '⚠ Flagged: ' : 'Contains '}${a}</span>`;
-                  })
-                  .join('')
-          }
+          ${dish.allergens.length === 0
+      ? `<span class="allergen-pill safe">Free of major allergens</span>`
+      : dish.allergens
+        .map((a) => {
+          const flagged = state.avoidAllergens.includes(a);
+          return `<span class="allergen-pill ${flagged ? 'danger' : ''}">${flagged ? '⚠ Flagged: ' : 'Contains '}${a}</span>`;
+        })
+        .join('')
+    }
         </div>
       </div>
 
@@ -1828,16 +1822,15 @@ function openInfoModal(topic) {
           <button id="close-info-modal-btn" class="icon-btn" aria-label="Close modal">✕</button>
         </div>
 
-        ${
-          contactTicketId
-            ? `
+        ${contactTicketId
+        ? `
               <div class="auth-alert info">
                 <strong>Inquiry Submitted (${contactTicketId})</strong>
                 <span>Our Lake View canteen desk will follow up via email or at Counter A shortly.</span>
               </div>
             `
-            : ''
-        }
+        : ''
+      }
 
         <form id="contact-inquiry-form">
           <div class="card-grid-2" style="margin-bottom: 12px;">
@@ -2057,9 +2050,8 @@ function renderZuelPayModal() {
       </div>
 
       <div class="zuelpay-portal-box">
-        ${
-          isUpi
-            ? `
+        ${isUpi
+      ? `
               <div class="zuelpay-qr-frame">${qrHtml}</div>
               <div style="font-size: 12px; color: #cbd5e1;">
                 Scan this ZuelPay Dynamic Collection QR with any UPI app, or launch your UPI app directly below.
@@ -2071,17 +2063,16 @@ function renderZuelPayModal() {
                 Open ${session.upiApp} / UPI Deep Link
               </a>
             `
-            : `
+      : `
               <div style="font-size: 13px; color: #e2e8f0; line-height: 1.5;">
                 ZuelPay Card Overlay Session is active for <strong>${orderDraft.campusId}</strong>.
               </div>
-              ${
-                session.checkoutUrl
-                  ? `<a href="${session.checkoutUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-lg zuelpay-deep-link-btn">Launch ZuelPay Card Portal</a>`
-                  : `<div style="font-size: 12px; color: #94a3b8;">Authorize card transaction in ZuelPay sandbox overlay and confirm callback below.</div>`
-              }
+              ${session.checkoutUrl
+        ? `<a href="${session.checkoutUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-lg zuelpay-deep-link-btn">Launch ZuelPay Card Portal</a>`
+        : `<div style="font-size: 12px; color: #94a3b8;">Authorize card transaction in ZuelPay sandbox overlay and confirm callback below.</div>`
+      }
             `
-        }
+    }
 
         <div class="zuelpay-status-row">
           <span>Gateway Mode</span>
@@ -2095,13 +2086,12 @@ function renderZuelPayModal() {
 
       <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 14px;">
         <button id="zuelpay-confirm-callback-btn" class="btn btn-primary btn-lg" ${isConfirmingZuelPay ? 'disabled' : ''}>
-          ${
-            isConfirmingZuelPay
-              ? 'Confirming ZuelPay Payment...'
-              : isUpi && isMobileDevice()
-                ? 'Confirm Payment & Open UPI App'
-                : 'Confirm Payment'
-          }
+          ${isConfirmingZuelPay
+      ? 'Confirming ZuelPay Payment...'
+      : isUpi && isMobileDevice()
+        ? 'Confirm Payment & Open UPI App'
+        : 'Confirm Payment'
+    }
         </button>
         <button id="zuelpay-cancel-btn" type="button" class="btn btn-secondary" ${isConfirmingZuelPay ? 'disabled' : ''}>
           Cancel
@@ -2568,7 +2558,7 @@ document.addEventListener('click', (e) => {
   if (copyContactBtn) {
     const val = copyContactBtn.dataset.copyContact;
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(val).catch(() => {});
+      navigator.clipboard.writeText(val).catch(() => { });
     }
     showToast(`Copied to clipboard: ${val}`);
     return;

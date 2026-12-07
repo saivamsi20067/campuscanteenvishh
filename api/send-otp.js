@@ -2,13 +2,23 @@ const nodemailer = require('nodemailer');
 const { initializeApp, getApps, cert } = require('firebase-admin/app');
 const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 
+let firebaseInitError = null;
+
 if (!getApps().length) {
   try {
-    const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+    const rawServiceAccount = process.env.FIREBASE_SERVICE_ACCOUNT;
+    if (!rawServiceAccount) {
+      throw new Error('FIREBASE_SERVICE_ACCOUNT environment variable is missing.');
+    }
+    const serviceAccount = JSON.parse(rawServiceAccount);
+    if (serviceAccount && typeof serviceAccount.private_key === 'string') {
+      serviceAccount.private_key = serviceAccount.private_key.replace(/\\n/g, '\n');
+    }
     initializeApp({
       credential: cert(serviceAccount)
     });
   } catch (error) {
+    firebaseInitError = error?.message || String(error);
     console.error('Firebase admin initialization error:', error);
   }
 }
@@ -45,7 +55,6 @@ function parseBody(req) {
 }
 
 module.exports = async (req, res) => {
-  res.setHeader('Access-Control-Allow-Credentials', true);
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
   res.setHeader(
@@ -63,7 +72,10 @@ module.exports = async (req, res) => {
 
   try {
     if (!db) {
-      return res.status(500).json({ error: 'Firebase Admin is not initialized' });
+      return res.status(500).json({
+        error: 'Firebase Admin is not initialized',
+        details: firebaseInitError || 'Firestore instance could not be initialized.'
+      });
     }
 
     const body = await parseBody(req);
@@ -118,6 +130,20 @@ module.exports = async (req, res) => {
       return res.status(200).json({ success: true, verified: true, message: 'OTP verified successfully' });
     }
 
+    const smtpUser = String(process.env.SMTP_USER || '').trim();
+    const smtpPass = String(process.env.SMTP_PASS || '').replace(/\s+/g, '');
+
+    if (!smtpUser || !smtpPass) {
+      return res.status(500).json({
+        error: 'SMTP credentials are missing',
+        details: !smtpUser && !smtpPass
+          ? 'Both SMTP_USER and SMTP_PASS environment variables are missing.'
+          : !smtpUser
+            ? 'SMTP_USER environment variable is missing.'
+            : 'SMTP_PASS environment variable is missing.'
+      });
+    }
+
     const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
 
     await otpDocRef.set({
@@ -127,15 +153,19 @@ module.exports = async (req, res) => {
     });
 
     const transporter = nodemailer.createTransport({
-      service: 'gmail',
+      host: 'smtp.gmail.com',
+      port: 465,
+      secure: true,
       auth: {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS
+        user: smtpUser,
+        pass: smtpPass
       }
     });
 
+    await transporter.verify();
+
     const mailOptions = {
-      from: `"Campus Canteen" <${process.env.SMTP_USER}>`,
+      from: `"Campus Canteen" <${smtpUser}>`,
       to: cleanEmail,
       subject: 'Your Campus Canteen Registration OTP Code',
       html: `
