@@ -54,7 +54,9 @@ const ICONS = {
   ready: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17h18"/><path d="M5 17a7 7 0 0 1 14 0"/><path d="M12 10V7"/><path d="M10 7h4"/></svg>`,
   qr: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M19 14v3"/><path d="M14 19h7"/></svg>`,
   mail: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>`,
-  phone: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>`
+  phone: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>`,
+  eye: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`,
+  eyeOff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`
 };
 
 const UPI_PRIMARY_APPS = [
@@ -173,6 +175,7 @@ let forgotResetToken = '';
 let heroTitleIdx = 0;
 let heroRotatorTimer = null;
 let isAuthSubmitting = false;
+let showLoginPassword = false;
 let isToppingUp = false;
 let isSyncingAuthSignup = false;
 let activeZuelPayCheckout = null;
@@ -628,6 +631,9 @@ function navigate(view) {
     forgotResetEmail = '';
     forgotResetToken = '';
   }
+  if (view !== 'login') {
+    showLoginPassword = false;
+  }
   shouldAnimateView = true;
   saveState();
   render();
@@ -656,6 +662,15 @@ function renderHeader() {
 
   const totalCount = Object.values(state.cart).reduce((sum, q) => sum + q, 0);
   document.getElementById('tray-count').textContent = String(totalCount);
+
+  const isLoggedIn = Boolean(state.user && (!isFirebaseConfigured() || isUserAuthenticated()));
+  const trayBtn = document.getElementById('tray-toggle-btn');
+  if (trayBtn) {
+    trayBtn.classList.toggle('hidden', !isLoggedIn);
+  }
+  if (!isLoggedIn && trayOpen) {
+    closeTray();
+  }
 
   const orderBadge = document.getElementById('nav-order-badge');
   const pendingOrdersCount = isUserAuthenticated()
@@ -1090,7 +1105,25 @@ function renderLoginView() {
           </div>
           <div class="field-group" style="margin-bottom: 8px;">
             <label for="login-password">Password</label>
-            <input id="login-password" class="text-input" type="password" placeholder="••••••••" required />
+            <div class="password-input-wrap">
+              <input
+                id="login-password"
+                class="text-input"
+                type="${showLoginPassword ? 'text' : 'password'}"
+                placeholder="••••••••"
+                required
+              />
+              <button
+                type="button"
+                id="toggle-login-password-btn"
+                class="password-toggle-btn"
+                aria-label="${showLoginPassword ? 'Hide password' : 'Show password'}"
+                aria-pressed="${showLoginPassword ? 'true' : 'false'}"
+                title="${showLoginPassword ? 'Hide password' : 'Show password'}"
+              >
+                ${showLoginPassword ? ICONS.eyeOff : ICONS.eye}
+              </button>
+            </div>
           </div>
           <div class="auth-inline-row" style="justify-content: flex-end;">
             <button type="button" class="auth-link" data-nav="forgot">Forgot password?</button>
@@ -1972,6 +2005,11 @@ function closeQrModal() {
 }
 
 function openTray() {
+  if (!state.user || (isFirebaseConfigured() && !isUserAuthenticated())) {
+    showToast('Please log in to view your prepaid tray');
+    navigate('login');
+    return;
+  }
   trayOpen = true;
   const backdrop = document.getElementById('tray-backdrop');
   backdrop.classList.add('is-open');
@@ -2480,6 +2518,21 @@ document.addEventListener('click', (e) => {
     return;
   }
 
+  if (e.target.closest('#toggle-login-password-btn')) {
+    const pwInput = document.getElementById('login-password');
+    const toggleBtn = document.getElementById('toggle-login-password-btn');
+    if (pwInput && toggleBtn) {
+      showLoginPassword = pwInput.type === 'password';
+      pwInput.type = showLoginPassword ? 'text' : 'password';
+      toggleBtn.innerHTML = showLoginPassword ? ICONS.eyeOff : ICONS.eye;
+      toggleBtn.setAttribute('aria-label', showLoginPassword ? 'Hide password' : 'Show password');
+      toggleBtn.setAttribute('aria-pressed', showLoginPassword ? 'true' : 'false');
+      toggleBtn.setAttribute('title', showLoginPassword ? 'Hide password' : 'Show password');
+      pwInput.focus();
+    }
+    return;
+  }
+
   if (e.target.id === 'tray-toggle-btn' || e.target.closest('#tray-toggle-btn')) {
     openTray();
     return;
@@ -2590,6 +2643,7 @@ document.addEventListener('click', (e) => {
       unsubscribeOrders = null;
     }
     state.user = null;
+    if (trayOpen) closeTray();
     saveState();
     render();
     showToast('Signed out of campus account');
