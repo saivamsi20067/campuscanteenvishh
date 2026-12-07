@@ -1,5 +1,7 @@
+const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 const { initializeApp, getApps, cert } = require('firebase-admin/app');
+const { getAuth } = require('firebase-admin/auth');
 const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 
 let firebaseInitError = null;
@@ -25,6 +27,64 @@ if (!getApps().length) {
 
 const db = getApps().length ? getFirestore() : null;
 const CAMPUS_EMAIL_REGEX = /^[^\s@]+@vishnu\.edu\.in$/i;
+const ALLOWED_APP_ORIGINS = new Set([
+  'https://sves-canoe-cuisine-app.web.app',
+  'https://sves-canoe-cuisine-app.firebaseapp.com'
+]);
+
+function validateStrongPassword(password) {
+  const pw = String(password || '');
+  if (pw.length < 8) return 'Password must be at least 8 characters long.';
+  if (!/[A-Z]/.test(pw)) return 'Password must include at least one uppercase letter.';
+  if (!/[a-z]/.test(pw)) return 'Password must include at least one lowercase letter.';
+  if (!/\d/.test(pw)) return 'Password must include at least one number.';
+  if (!/[^A-Za-z0-9]/.test(pw)) return 'Password must include at least one special character.';
+  return '';
+}
+
+async function getVerifiedTransporter() {
+  const smtpUser = String(process.env.SMTP_USER || '').trim();
+  const smtpPass = String(process.env.SMTP_PASS || '').replace(/\s+/g, '');
+  if (!smtpUser || !smtpPass) {
+    const err = new Error(
+      !smtpUser && !smtpPass
+        ? 'Both SMTP_USER and SMTP_PASS environment variables are missing.'
+        : !smtpUser
+          ? 'SMTP_USER environment variable is missing.'
+          : 'SMTP_PASS environment variable is missing.'
+    );
+    err.statusCode = 500;
+    err.publicError = 'SMTP credentials are missing';
+    throw err;
+  }
+  const transporter = nodemailer.createTransport({
+    host: 'smtp.gmail.com',
+    port: 465,
+    secure: true,
+    auth: { user: smtpUser, pass: smtpPass }
+  });
+  await transporter.verify();
+  return { smtpUser, transporter };
+}
+
+async function verifyTimedDoc(docRef, expectedEmail, expiredMessage) {
+  const snap = await docRef.get();
+  if (!snap.exists) {
+    return { ok: false, error: 'Link or code not found. Please request a new one.' };
+  }
+  const record = snap.data() || {};
+  if (expectedEmail && String(record.email || '').trim().toLowerCase() !== expectedEmail) {
+    return { ok: false, error: 'This link does not match the provided campus email.' };
+  }
+  const expiresAtMs = record.expiresAt?.toMillis
+    ? record.expiresAt.toMillis()
+    : new Date(record.expiresAt).getTime();
+  if (!Number.isFinite(expiresAtMs) || Date.now() > expiresAtMs) {
+    await docRef.delete().catch(() => {});
+    return { ok: false, error: expiredMessage };
+  }
+  return { ok: true, record };
+}
 
 function parseBody(req) {
   if (req.body && typeof req.body === 'object') {
@@ -79,7 +139,7 @@ module.exports = async (req, res) => {
     }
 
     const body = await parseBody(req);
-    const { action = 'send', email, otp } = body || {};
+    const { action = 'send', email, otp, token, newPassword, appUrl } = body || {};
     const cleanEmail = String(email || '').trim().toLowerCase();
 
     if (!cleanEmail) {
@@ -90,6 +150,124 @@ module.exports = async (req, res) => {
       return res.status(400).json({ error: 'Only @vishnu.edu.in campus email addresses are allowed.' });
     }
 
+    if (action === 'forgot-request') {
+      let userRecord;
+      try {
+        userRecord = await getAuth().getUserByEmail(cleanEmail);
+      } catch (err) {
+        if (err && err.code === 'auth/user-not-found') {
+          return res.status(404).json({
+            success: false,
+            error: 'No registered account found for that @vishnu.edu.in email address.'
+          });
+        }
+        throw err;
+      }
+
+      let smtp;
+      try {
+        smtp = await getVerifiedTransporter();
+      } catch (smtpErr) {
+        if (smtpErr.statusCode === 500 && smtpErr.publicError) {
+          return res.status(500).json({ error: smtpErr.publicError, details: smtpErr.message });
+        }
+        throw smtpErr;
+      }
+
+      const resetToken = crypto.randomBytes(32).toString('hex');
+      await db.collection('password_resets').doc(resetToken).set({
+        email: cleanEmail,
+        uid: userRecord.uid,
+        createdAt: FieldValue.serverTimestamp(),
+        expiresAt: new Date(Date.now() + 5 * 60 * 1000)
+      });
+
+      const baseUrl = ALLOWED_APP_ORIGINS.has(String(appUrl || '').trim())
+        ? String(appUrl).trim()
+        : 'https://sves-canoe-cuisine-app.web.app';
+      const resetLink = `${baseUrl}/?resetToken=${resetToken}&email=${encodeURIComponent(cleanEmail)}`;
+
+      await smtp.transporter.sendMail({
+        from: `"Campus Canteen" <${smtp.smtpUser}>`,
+        to: cleanEmail,
+        subject: 'Reset Your Campus Canteen Password',
+        html: `
+          <div style="font-family: Arial, sans-serif; padding: 24px; background-color: #fff9f3; color: #333; max-width: 540px;">
+            <h2 style="color: #d97706; margin-top: 0;">Campus Canteen Password Reset</h2>
+            <p>Hello,</p>
+            <p>Follow the button below to reset your <strong>Campus Canteen</strong> password for <strong>${cleanEmail}</strong>:</p>
+            <p style="margin: 22px 0;">
+              <a href="${resetLink}" style="background-color: #d97706; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 6px; font-weight: bold; display: inline-block;">
+                Reset Password
+              </a>
+            </p>
+            <p style="font-size: 13px; color: #555;">Or paste this link into your browser:</p>
+            <p style="font-size: 12px; color: #b45309; word-break: break-all;">${resetLink}</p>
+            <p style="font-size: 12px; color: #666; margin-top: 18px;">
+              This password reset link is strictly valid for <strong>5 minutes</strong>. If you did not ask to reset your password, you can safely ignore this email.
+            </p>
+            <p style="font-size: 12px; color: #666;">Thanks,<br/>Your Campus Canteen team</p>
+          </div>
+        `
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: 'Campus Canteen password reset link sent (expires in 5 minutes).'
+      });
+    }
+
+    if (action === 'forgot-validate') {
+      const cleanToken = String(token || '').trim();
+      if (!/^[a-f0-9]{64}$/i.test(cleanToken)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid password reset link. Please request a new one.'
+        });
+      }
+      const check = await verifyTimedDoc(
+        db.collection('password_resets').doc(cleanToken),
+        cleanEmail,
+        'This password reset link has expired (5-minute limit). Please request a new reset link.'
+      );
+      if (!check.ok) {
+        return res.status(400).json({ success: false, error: check.error });
+      }
+      return res.status(200).json({ success: true, valid: true });
+    }
+
+    if (action === 'forgot-reset') {
+      const cleanToken = String(token || '').trim();
+      if (!/^[a-f0-9]{64}$/i.test(cleanToken)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid password reset link. Please request a new one.'
+        });
+      }
+      const pwError = validateStrongPassword(newPassword);
+      if (pwError) {
+        return res.status(400).json({ success: false, error: pwError });
+      }
+
+      const resetDocRef = db.collection('password_resets').doc(cleanToken);
+      const check = await verifyTimedDoc(
+        resetDocRef,
+        cleanEmail,
+        'This password reset link has expired (5-minute limit). Please request a new reset link.'
+      );
+      if (!check.ok) {
+        return res.status(400).json({ success: false, error: check.error });
+      }
+
+      await getAuth().updateUser(check.record.uid, { password: String(newPassword) });
+      await resetDocRef.delete().catch(() => {});
+
+      return res.status(200).json({
+        success: true,
+        message: 'Your Campus Canteen password has been updated. Please sign in.'
+      });
+    }
+
     const otpDocRef = db.collection('otp_verifications').doc(cleanEmail);
 
     if (action === 'verify') {
@@ -98,28 +276,21 @@ module.exports = async (req, res) => {
         return res.status(400).json({ success: false, error: 'Please enter a valid 6-digit OTP.' });
       }
 
-      const otpSnap = await otpDocRef.get();
-      if (!otpSnap.exists) {
+      const check = await verifyTimedDoc(
+        otpDocRef,
+        cleanEmail,
+        'OTP has expired. Please request a new verification code.'
+      );
+      if (!check.ok) {
         return res.status(400).json({
           success: false,
-          error: 'No active OTP found for this email. Please resend the verification code.'
+          error: check.error.includes('not found')
+            ? 'No active OTP found for this email. Please resend the verification code.'
+            : check.error
         });
       }
 
-      const record = otpSnap.data() || {};
-      const expiresAtMs = record.expiresAt?.toMillis
-        ? record.expiresAt.toMillis()
-        : new Date(record.expiresAt).getTime();
-
-      if (!Number.isFinite(expiresAtMs) || Date.now() > expiresAtMs) {
-        await otpDocRef.delete().catch(() => {});
-        return res.status(400).json({
-          success: false,
-          error: 'OTP has expired. Please request a new verification code.'
-        });
-      }
-
-      if (String(record.otp || '').trim() !== cleanOtp) {
+      if (String(check.record.otp || '').trim() !== cleanOtp) {
         return res.status(400).json({
           success: false,
           error: 'Invalid 6-digit OTP. Please check your verification email.'
@@ -130,18 +301,14 @@ module.exports = async (req, res) => {
       return res.status(200).json({ success: true, verified: true, message: 'OTP verified successfully' });
     }
 
-    const smtpUser = String(process.env.SMTP_USER || '').trim();
-    const smtpPass = String(process.env.SMTP_PASS || '').replace(/\s+/g, '');
-
-    if (!smtpUser || !smtpPass) {
-      return res.status(500).json({
-        error: 'SMTP credentials are missing',
-        details: !smtpUser && !smtpPass
-          ? 'Both SMTP_USER and SMTP_PASS environment variables are missing.'
-          : !smtpUser
-            ? 'SMTP_USER environment variable is missing.'
-            : 'SMTP_PASS environment variable is missing.'
-      });
+    let smtp;
+    try {
+      smtp = await getVerifiedTransporter();
+    } catch (smtpErr) {
+      if (smtpErr.statusCode === 500 && smtpErr.publicError) {
+        return res.status(500).json({ error: smtpErr.publicError, details: smtpErr.message });
+      }
+      throw smtpErr;
     }
 
     const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
@@ -152,20 +319,8 @@ module.exports = async (req, res) => {
       expiresAt: new Date(Date.now() + 5 * 60 * 1000)
     });
 
-    const transporter = nodemailer.createTransport({
-      host: 'smtp.gmail.com',
-      port: 465,
-      secure: true,
-      auth: {
-        user: smtpUser,
-        pass: smtpPass
-      }
-    });
-
-    await transporter.verify();
-
     const mailOptions = {
-      from: `"Campus Canteen" <${smtpUser}>`,
+      from: `"Campus Canteen" <${smtp.smtpUser}>`,
       to: cleanEmail,
       subject: 'Your Campus Canteen Registration OTP Code',
       html: `
@@ -180,7 +335,7 @@ module.exports = async (req, res) => {
       `
     };
 
-    await transporter.sendMail(mailOptions);
+    await smtp.transporter.sendMail(mailOptions);
     return res.status(200).json({ success: true, message: 'OTP sent successfully' });
   } catch (error) {
     console.error('Serverless execution failure:', error);

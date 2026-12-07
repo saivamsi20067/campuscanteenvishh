@@ -8,7 +8,6 @@ import {
   signOut,
   onAuthStateChanged,
   updateProfile,
-  sendPasswordResetEmail,
   doc,
   getDoc,
   setDoc,
@@ -28,6 +27,26 @@ const CAMPUS_EMAIL_REGEX = /^[a-z0-9._%+-]+@vishnu\.edu\.in$/i;
 
 function isValidCampusEmail(email) {
   return CAMPUS_EMAIL_REGEX.test(String(email || '').trim());
+}
+
+function validateStrongPassword(password) {
+  const pw = String(password || '');
+  if (pw.length < 8) {
+    return 'Password must be at least 8 characters long.';
+  }
+  if (!/[A-Z]/.test(pw)) {
+    return 'Password must include at least one uppercase letter.';
+  }
+  if (!/[a-z]/.test(pw)) {
+    return 'Password must include at least one lowercase letter.';
+  }
+  if (!/\d/.test(pw)) {
+    return 'Password must include at least one number.';
+  }
+  if (!/[^A-Za-z0-9]/.test(pw)) {
+    return 'Password must include at least one special character.';
+  }
+  return '';
 }
 
 const ICONS = {
@@ -150,6 +169,7 @@ let signupPending = null;
 let signupOtpDelivery = '';
 let forgotStep = 1;
 let forgotResetEmail = '';
+let forgotResetToken = '';
 let heroTitleIdx = 0;
 let heroRotatorTimer = null;
 let isAuthSubmitting = false;
@@ -606,6 +626,7 @@ function navigate(view) {
   if (view !== 'forgot') {
     forgotStep = 1;
     forgotResetEmail = '';
+    forgotResetToken = '';
   }
   shouldAnimateView = true;
   saveState();
@@ -1158,16 +1179,19 @@ function renderSignupView() {
                   />
                 </div>
 
-                <div class="card-grid-2" style="margin-bottom: 14px;">
+                <div class="card-grid-2" style="margin-bottom: 8px;">
                   <div class="field-group" style="margin-bottom: 0;">
                     <label for="signup-password">Set Password</label>
-                    <input id="signup-password" class="text-input" type="password" minlength="6" placeholder="Min 6 characters" required />
+                    <input id="signup-password" class="text-input" type="password" minlength="8" placeholder="Min 8 chars, A-z, 0-9, !@#$" required />
                   </div>
                   <div class="field-group" style="margin-bottom: 0;">
                     <label for="signup-confirm">Confirm Password</label>
-                    <input id="signup-confirm" class="text-input" type="password" minlength="6" placeholder="Re-enter password" required />
+                    <input id="signup-confirm" class="text-input" type="password" minlength="8" placeholder="Re-enter password" required />
                   </div>
                 </div>
+                <p style="font-size: 12px; color: var(--ink-muted); margin: 0 0 14px;">
+                  Use at least 8 characters with uppercase, lowercase, a number, and a special character.
+                </p>
 
                 <button type="submit" class="btn btn-primary btn-lg" style="width: 100%;">Send Verification OTP</button>
               </form>
@@ -1221,7 +1245,7 @@ function renderForgotView() {
     <section class="login-wrapper">
       ${renderAuthBrandSide(
     'Reset your campus dining password.',
-    'Receive a Firebase password reset link in your registered campus email to set a fresh password.'
+    'Receive a Campus Canteen password reset link (valid for 5 minutes) in your registered campus email.'
   )}
 
       <div class="login-form-side">
@@ -1229,8 +1253,10 @@ function renderForgotView() {
         <h1>Forgot Password</h1>
         <p class="form-sub">
           ${forgotStep === 1
-      ? 'Enter your registered @vishnu.edu.in email to receive a password reset link.'
-      : 'A Firebase password reset link has been sent to your registered email address.'
+      ? 'Enter your registered @vishnu.edu.in email to receive a password reset link (expires in 5 minutes).'
+      : forgotStep === 2
+        ? 'A Campus Canteen password reset link has been sent to your registered email address.'
+        : `Set a strong new Campus Canteen password for <strong>${forgotResetEmail}</strong>.`
     }
         </p>
 
@@ -1256,18 +1282,40 @@ function renderForgotView() {
                 </button>
               </form>
             `
-      : `
+      : forgotStep === 2
+        ? `
               <div class="auth-alert info">
                 <span>
-                  Password reset email sent to <strong>${forgotResetEmail}</strong>
+                  Campus Canteen password reset email sent to <strong>${forgotResetEmail}</strong>
                 </span>
-                <span>Open the link in your inbox (or spam folder) to set a new password, then sign in.</span>
+                <span>Open the link in your inbox (or spam folder) within <strong>5 minutes</strong> to set a new password.</span>
               </div>
 
               <div style="display: flex; gap: 10px; margin-top: 12px;">
                 <button type="button" id="forgot-resend-btn" class="btn btn-secondary">Try Another Email</button>
                 <button type="button" class="btn btn-primary btn-lg" style="flex: 1;" data-nav="login">Back to Sign In</button>
               </div>
+            `
+        : `
+              <form id="forgot-reset-form">
+                <div class="field-group">
+                  <label for="forgot-new-password">New Password</label>
+                  <input id="forgot-new-password" class="text-input" type="password" minlength="8" placeholder="Min 8 chars, A-z, 0-9, !@#$" required />
+                </div>
+                <div class="field-group" style="margin-bottom: 8px;">
+                  <label for="forgot-confirm-password">Confirm New Password</label>
+                  <input id="forgot-confirm-password" class="text-input" type="password" minlength="8" placeholder="Re-enter new password" required />
+                </div>
+                <p style="font-size: 12px; color: var(--ink-muted); margin: 0 0 14px;">
+                  Use at least 8 characters with uppercase, lowercase, a number, and a special character.
+                </p>
+                <div style="display: flex; gap: 10px;">
+                  <button type="button" id="forgot-resend-btn" class="btn btn-secondary" ${isAuthSubmitting ? 'disabled' : ''}>Request New Link</button>
+                  <button type="submit" class="btn btn-primary btn-lg" style="flex: 1;" ${isAuthSubmitting ? 'disabled' : ''}>
+                    ${isAuthSubmitting ? 'Updating Password...' : 'Update Password'}
+                  </button>
+                </div>
+              </form>
             `
     }
 
@@ -2394,6 +2442,7 @@ document.addEventListener('click', (e) => {
   if (e.target.id === 'forgot-resend-btn') {
     forgotStep = 1;
     forgotResetEmail = '';
+    forgotResetToken = '';
     authError = '';
     renderMain();
     return;
@@ -2634,8 +2683,9 @@ document.addEventListener('submit', async (e) => {
       return;
     }
 
-    if (password.length < 6) {
-      authError = 'Password must be at least 6 characters.';
+    const passwordError = validateStrongPassword(password);
+    if (passwordError) {
+      authError = passwordError;
       renderMain();
       return;
     }
@@ -2778,16 +2828,83 @@ document.addEventListener('submit', async (e) => {
     authError = '';
     renderMain();
     try {
-      await sendPasswordResetEmail(auth, targetEmail);
+      const res = await fetch(`${API_BASE_URL}/api/send-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'forgot-request',
+          email: targetEmail,
+          appUrl: window.location.origin
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.success !== true) {
+        authError = data.error || data.details || 'Unable to send password reset email.';
+        return;
+      }
       forgotResetEmail = targetEmail;
       forgotStep = 2;
-      showToast(`Password reset email sent to ${targetEmail}`);
+      showToast(`Campus Canteen reset link sent to ${targetEmail} (5 min expiry)`);
     } catch (err) {
-      console.error('Firebase sendPasswordResetEmail failed:', err);
-      authError = formatFirebaseError(err, 'Unable to send password reset email.');
+      console.error('Campus Canteen password reset request failed:', err);
+      authError = err?.message
+        ? `Could not reach the password reset server: ${err.message}`
+        : 'Unable to send password reset email.';
     } finally {
       isAuthSubmitting = false;
       renderMain();
+    }
+  } else if (e.target.id === 'forgot-reset-form') {
+    e.preventDefault();
+    if (isAuthSubmitting) return;
+    const newPassword = document.getElementById('forgot-new-password').value;
+    const confirmPassword = document.getElementById('forgot-confirm-password').value;
+
+    const pwError = validateStrongPassword(newPassword);
+    if (pwError) {
+      authError = pwError;
+      renderMain();
+      return;
+    }
+
+    if (newPassword !== confirmPassword) {
+      authError = 'Passwords do not match. Please re-enter.';
+      renderMain();
+      return;
+    }
+
+    isAuthSubmitting = true;
+    authError = '';
+    renderMain();
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/send-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'forgot-reset',
+          token: forgotResetToken,
+          email: forgotResetEmail,
+          newPassword
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.success !== true) {
+        authError = data.error || data.details || 'Unable to update password. Please request a new reset link.';
+        return;
+      }
+      forgotStep = 1;
+      forgotResetEmail = '';
+      forgotResetToken = '';
+      showToast('Password updated! Sign in with your new password.');
+      navigate('login');
+    } catch (err) {
+      console.error('Campus Canteen password reset failed:', err);
+      authError = err?.message
+        ? `Could not reach the password reset server: ${err.message}`
+        : 'Unable to update password.';
+    } finally {
+      isAuthSubmitting = false;
+      if (state.view === 'forgot') renderMain();
     }
   } else if (e.target.id === 'contact-inquiry-form') {
     e.preventDefault();
@@ -2814,6 +2931,37 @@ setInterval(() => {
     renderMain();
   }
 }, 20000);
+
+(function checkResetLinkParams() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const token = String(params.get('resetToken') || '').trim();
+    const email = String(params.get('email') || '').trim().toLowerCase();
+    if (token && isValidCampusEmail(email)) {
+      forgotResetToken = token;
+      forgotResetEmail = email;
+      forgotStep = 3;
+      state.view = 'forgot';
+      authError = '';
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState({}, '', window.location.pathname || '/');
+      }
+      fetch(`${API_BASE_URL}/api/send-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'forgot-validate', token, email })
+      })
+        .then((res) => res.json().catch(() => ({})).then((data) => ({ ok: res.ok, data })))
+        .then(({ ok, data }) => {
+          if (!ok || data.success !== true) {
+            authError = data.error || 'This password reset link is invalid or expired (5-minute limit).';
+            if (state.view === 'forgot') renderMain();
+          }
+        })
+        .catch(() => {});
+    }
+  } catch { }
+})();
 
 render();
 if (document.fonts && document.fonts.ready) {
