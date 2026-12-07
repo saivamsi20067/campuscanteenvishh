@@ -1,47 +1,47 @@
 const nodemailer = require('nodemailer');
+const { initializeApp, getApps, cert } = require('firebase-admin/app');
+const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 
-const CAMPUS_EMAIL_REGEX = /^[a-z0-9._%+-]+@vishnu\.edu\.in$/i;
-
-function sendJson(res, statusCode, payload) {
-  if (typeof res.status === 'function' && typeof res.json === 'function') {
-    return res.status(statusCode).json(payload);
+if (!getApps().length) {
+  try {
+    const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+    initializeApp({
+      credential: cert(serviceAccount)
+    });
+  } catch (error) {
+    console.error('Firebase admin initialization error:', error);
   }
-  res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify(payload));
 }
 
-async function parseBody(req) {
-  if (req.body && typeof req.body === 'object') return req.body;
-  if (typeof req.body === 'string') {
-    return req.body ? JSON.parse(req.body) : {};
+const db = getApps().length ? getFirestore() : null;
+const CAMPUS_EMAIL_REGEX = /^[^\s@]+@vishnu\.edu\.in$/i;
+
+function parseBody(req) {
+  if (req.body && typeof req.body === 'object') {
+    return Promise.resolve(req.body);
   }
-  return new Promise((resolve, reject) => {
+  if (typeof req.body === 'string') {
+    try {
+      return Promise.resolve(req.body ? JSON.parse(req.body) : {});
+    } catch {
+      return Promise.resolve({});
+    }
+  }
+  return new Promise((resolve) => {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
-      if (raw.length > 32768) {
-        reject(new Error('Payload too large'));
-        req.destroy();
-      }
     });
     req.on('end', () => {
+      if (!raw) return resolve({});
       try {
-        resolve(raw ? JSON.parse(raw) : {});
+        resolve(JSON.parse(raw));
       } catch {
-        reject(new Error('Invalid JSON payload'));
+        resolve({});
       }
     });
-    req.on('error', reject);
+    req.on('error', () => resolve({}));
   });
-}
-
-function escapeHtml(value) {
-  return String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 module.exports = async (req, res) => {
@@ -54,92 +54,106 @@ module.exports = async (req, res) => {
   );
 
   if (req.method === 'OPTIONS') {
-    if (typeof res.status === 'function') {
-      res.status(200).end();
-    } else {
-      res.writeHead(200);
-      res.end();
-    }
-    return;
+    return res.status(200).end();
   }
 
   if (req.method !== 'POST') {
-    return sendJson(res, 405, { ok: false, error: 'Method Not Allowed. Use POST.' });
+    return res.status(405).json({ error: 'Method not allowed' });
   }
 
   try {
+    if (!db) {
+      return res.status(500).json({ error: 'Firebase Admin is not initialized' });
+    }
+
     const body = await parseBody(req);
-    const email = String(body.email || '').trim().toLowerCase();
-    const name = body.name ? String(body.name).trim() : '';
-    const campusId = body.campusId ? String(body.campusId).trim() : '';
-    const otp = String(body.otp || '').trim();
+    const { action = 'send', email, otp } = body || {};
+    const cleanEmail = String(email || '').trim().toLowerCase();
 
-    if (!email || !/^\d{6}$/.test(otp)) {
-      return sendJson(res, 400, { ok: false, error: 'Valid email and 6-digit OTP are required.' });
+    if (!cleanEmail) {
+      return res.status(400).json({ error: 'Email is required' });
     }
 
-    if (!CAMPUS_EMAIL_REGEX.test(email)) {
-      return sendJson(res, 400, {
-        ok: false,
-        error: 'Registration is restricted to @vishnu.edu.in campus email addresses.'
-      });
+    if (!CAMPUS_EMAIL_REGEX.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Only @vishnu.edu.in campus email addresses are allowed.' });
     }
 
-    const smtpUser = process.env.SMTP_USER || '';
-    const smtpPass = process.env.SMTP_PASS || '';
+    const otpDocRef = db.collection('otp_verifications').doc(cleanEmail);
 
-    if (!smtpUser || !smtpPass) {
-      console.log(
-        `[Gmail SMTP Placeholder] Set SMTP_USER & SMTP_PASS to send live email | To: ${email} | ID: ${campusId} | OTP: ${otp}`
-      );
-      return sendJson(res, 200, {
-        ok: true,
-        mode: 'placeholder',
-        to: email,
-        message: `SMTP_USER / SMTP_PASS not set; OTP for ${email} logged on server.`
-      });
+    if (action === 'verify') {
+      const cleanOtp = String(otp || '').trim();
+      if (!/^\d{6}$/.test(cleanOtp)) {
+        return res.status(400).json({ success: false, error: 'Please enter a valid 6-digit OTP.' });
+      }
+
+      const otpSnap = await otpDocRef.get();
+      if (!otpSnap.exists) {
+        return res.status(400).json({
+          success: false,
+          error: 'No active OTP found for this email. Please resend the verification code.'
+        });
+      }
+
+      const record = otpSnap.data() || {};
+      const expiresAtMs = record.expiresAt?.toMillis
+        ? record.expiresAt.toMillis()
+        : new Date(record.expiresAt).getTime();
+
+      if (!Number.isFinite(expiresAtMs) || Date.now() > expiresAtMs) {
+        await otpDocRef.delete().catch(() => {});
+        return res.status(400).json({
+          success: false,
+          error: 'OTP has expired. Please request a new verification code.'
+        });
+      }
+
+      if (String(record.otp || '').trim() !== cleanOtp) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid 6-digit OTP. Please check your verification email.'
+        });
+      }
+
+      await otpDocRef.delete().catch(() => {});
+      return res.status(200).json({ success: true, verified: true, message: 'OTP verified successfully' });
     }
+
+    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+
+    await otpDocRef.set({
+      otp: otpCode,
+      createdAt: FieldValue.serverTimestamp(),
+      expiresAt: new Date(Date.now() + 5 * 60 * 1000)
+    });
 
     const transporter = nodemailer.createTransport({
       service: 'gmail',
       auth: {
-        user: smtpUser,
-        pass: smtpPass
+        user: process.env.SMTP_USER,
+        pass: process.env.SMTP_PASS
       }
     });
 
-    const safeName = escapeHtml(name || campusId || 'Campus Member');
-    const safeCampusId = escapeHtml(campusId || 'N/A');
-    const safeOtp = escapeHtml(otp);
-
-    const info = await transporter.sendMail({
-      from: `"Canoe and Cuisine · SVES" <${smtpUser}>`,
-      to: email,
-      subject: `Your Canoe and Cuisine Verification OTP: ${otp}`,
-      text: `Hello ${name || campusId || 'Campus Member'},\n\nYour 6-digit registration verification OTP for College ID ${campusId} is: ${otp}\n\nThis code is valid for your current sign-up session.\n\n— Canoe and Cuisine, Sri Vishnu Educational Society`,
+    const mailOptions = {
+      from: `"Campus Canteen" <${process.env.SMTP_USER}>`,
+      to: cleanEmail,
+      subject: 'Your Campus Canteen Registration OTP Code',
       html: `
-        <div style="font-family: Inter, Arial, sans-serif; color: #0f172a; line-height: 1.5;">
-          <h2 style="margin-bottom: 8px;">Canoe and Cuisine — Campus Verification</h2>
-          <p>Hello <strong>${safeName}</strong>,</p>
-          <p>Use the 6-digit OTP below to verify College ID <strong>${safeCampusId}</strong> and activate your ₹500 starter wallet:</p>
-          <p style="font-size: 28px; font-weight: 700; letter-spacing: 6px; margin: 18px 0;">${safeOtp}</p>
-          <p style="color: #475569; font-size: 13px;">Sri Vishnu Educational Society · Lake View Canteen</p>
+        <div style="font-family: Arial, sans-serif; padding: 20px; background-color: #fff9f3; color: #333;">
+          <h2 style="color: #d97706;">Welcome to Canoe and Cuisine!</h2>
+          <p>Please use the verification passcode below to complete your registration and activate your ₹500 starter wallet balance:</p>
+          <div style="font-size: 28px; font-weight: bold; letter-spacing: 4px; padding: 15px; background-color: #fef3c7; border: 1px solid #f59e0b; display: inline-block; border-radius: 6px; margin: 15px 0; color: #b45309;">
+            ${otpCode}
+          </div>
+          <p style="font-size: 12px; color: #666;">This passcode is strictly confidential and expires in 5 minutes.</p>
         </div>
       `
-    });
+    };
 
-    return sendJson(res, 200, {
-      ok: true,
-      mode: 'smtp',
-      messageId: info && info.messageId ? info.messageId : null,
-      to: email,
-      message: `Verification OTP email sent to ${email} via Gmail SMTP.`
-    });
-  } catch (err) {
-    console.error('Failed to handle /api/send-otp:', err);
-    return sendJson(res, 500, {
-      ok: false,
-      error: err && err.message ? err.message : 'Failed to send OTP email.'
-    });
+    await transporter.sendMail(mailOptions);
+    return res.status(200).json({ success: true, message: 'OTP sent successfully' });
+  } catch (error) {
+    console.error('Serverless execution failure:', error);
+    return res.status(500).json({ error: 'Internal server error', details: error.message });
   }
 };

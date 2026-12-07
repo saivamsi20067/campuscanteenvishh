@@ -149,7 +149,6 @@ let signupRole = 'Student';
 let signupPrefillId = '';
 let signupStep = 1;
 let signupPending = null;
-let signupOtpCode = '';
 let signupOtpDelivery = '';
 let forgotStep = 1;
 let forgotResetEmail = '';
@@ -403,7 +402,7 @@ async function handleWalletTopUp(amount = 500) {
   }
 }
 
-async function dispatchSignupOtpEmail({ email, name, campusId, otp }) {
+async function dispatchSignupOtpEmail({ email, name, campusId }) {
   signupOtpDelivery = 'sending';
   if (state.view === 'signup' && signupStep === 2) {
     renderMain();
@@ -412,27 +411,23 @@ async function dispatchSignupOtpEmail({ email, name, campusId, otp }) {
     const res = await fetch(`${API_BASE_URL}/api/send-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, name, campusId, otp })
+      body: JSON.stringify({ email, name, campusId })
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
+    if (!res.ok || data.success !== true) {
       signupOtpDelivery = 'error';
-      authError = data.error || 'Could not dispatch verification OTP email.';
+      authError = data.error || data.details || 'Could not dispatch verification OTP email.';
       if (state.view === 'signup' && signupStep === 2) {
         renderMain();
       }
       return;
     }
-    signupOtpDelivery = data.mode === 'smtp' ? 'smtp' : 'dispatched';
+    signupOtpDelivery = 'sent';
     authError = '';
     if (state.view === 'signup' && signupStep === 2) {
       renderMain();
     }
-    showToast(
-      data.mode === 'smtp'
-        ? `6-digit OTP emailed to ${email}`
-        : `6-digit OTP dispatched for ${campusId}`
-    );
+    showToast(data.message || `6-digit OTP emailed to ${email}`);
   } catch {
     signupOtpDelivery = 'error';
     authError = 'Could not reach the OTP email server (/api/send-otp). Please try again shortly.';
@@ -598,7 +593,6 @@ function navigate(view) {
   if (view !== 'signup') {
     signupStep = 1;
     signupPending = null;
-    signupOtpCode = '';
     signupOtpDelivery = '';
   }
   if (view !== 'forgot') {
@@ -1184,7 +1178,9 @@ function renderSignupView() {
                   ${
                     signupOtpDelivery === 'sending'
                       ? `Sending 6-digit verification OTP to <strong>${signupPending.email}</strong>...`
-                      : `Verification OTP ${signupOtpDelivery === 'smtp' ? 'emailed to' : 'dispatched for'} <strong>${signupPending.email}</strong> (ID: <strong>${signupPending.campusId}</strong>)`
+                      : signupOtpDelivery === 'error'
+                        ? `Could not confirm OTP delivery to <strong>${signupPending.email}</strong>. Click Resend OTP to retry.`
+                        : `Verification OTP emailed to <strong>${signupPending.email}</strong> (ID: <strong>${signupPending.campusId}</strong>)`
                   }
                 </span>
                 <span>Check your inbox for the 6-digit verification code.</span>
@@ -2458,18 +2454,15 @@ document.addEventListener('click', (e) => {
   }
 
   if (e.target.id === 'signup-resend-btn') {
-    signupOtpCode = String(Math.floor(100000 + Math.random() * 900000));
     authError = '';
     renderMain();
     if (signupPending) {
       dispatchSignupOtpEmail({
         email: signupPending.email,
         name: signupPending.name,
-        campusId: signupPending.campusId,
-        otp: signupOtpCode
+        campusId: signupPending.campusId
       });
     }
-    showToast(`New OTP generated for ${signupPending ? signupPending.email : 'signup'}`);
     return;
   }
 
@@ -2756,13 +2749,11 @@ document.addEventListener('submit', async (e) => {
       password,
       balance: 500
     };
-    signupOtpCode = String(Math.floor(100000 + Math.random() * 900000));
     signupStep = 2;
     dispatchSignupOtpEmail({
       email,
       name: fullName,
-      campusId: collegeId,
-      otp: signupOtpCode
+      campusId: collegeId
     });
   } else if (e.target.id === 'signup-otp-form') {
     e.preventDefault();
@@ -2774,8 +2765,8 @@ document.addEventListener('submit', async (e) => {
     }
 
     const otp = document.getElementById('signup-otp-input').value.trim();
-    if (otp !== signupOtpCode) {
-      authError = 'Invalid 6-digit OTP. Please check your verification email.';
+    if (!/^\d{6}$/.test(otp)) {
+      authError = 'Please enter the 6-digit OTP sent to your verification email.';
       renderMain();
       return;
     }
@@ -2800,6 +2791,24 @@ document.addEventListener('submit', async (e) => {
     renderMain();
 
     try {
+      const verifyRes = await fetch(`${API_BASE_URL}/api/send-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'verify',
+          email: pendingUser.email,
+          otp
+        })
+      });
+      const verifyData = await verifyRes.json().catch(() => ({}));
+      if (!verifyRes.ok || verifyData.success !== true) {
+        authError = verifyData.error || 'Invalid or expired 6-digit OTP. Please check your verification email.';
+        isAuthSubmitting = false;
+        isSyncingAuthSignup = false;
+        renderMain();
+        return;
+      }
+
       const credential = await createUserWithEmailAndPassword(auth, pendingUser.email, pendingUser.password);
       await updateProfile(credential.user, { displayName: pendingUser.name });
 
@@ -2828,7 +2837,6 @@ document.addEventListener('submit', async (e) => {
       signupPrefillId = '';
       signupStep = 1;
       signupPending = null;
-      signupOtpCode = '';
       signupOtpDelivery = '';
       saveState();
       showToast(`Verified! Account activated for ${pendingUser.campusId} with ₹500 wallet.`);
@@ -2836,6 +2844,8 @@ document.addEventListener('submit', async (e) => {
     } catch (err) {
       console.error('Firebase signup failed:', err);
       authError = formatFirebaseError(err, 'Unable to create Firebase account.');
+      isAuthSubmitting = false;
+      isSyncingAuthSignup = false;
       renderMain();
     } finally {
       isAuthSubmitting = false;
