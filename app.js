@@ -23,6 +23,7 @@ import {
 } from './firebase-config.js';
 
 const STORAGE_KEY = 'vishnu_canoe_cuisine_v1';
+const API_BASE_URL = 'https://campuscanteenvishh.vercel.app';
 const CAMPUS_EMAIL_REGEX = /^[a-z0-9._%+-]+@vishnu\.edu\.in$/i;
 
 function isValidCampusEmail(email) {
@@ -315,7 +316,7 @@ async function handleWalletTopUp(amount = 500) {
   render();
 
   try {
-    const initiateRes = await fetch('/api/zuelpay-initiate', {
+    const initiateRes = await fetch(`${API_BASE_URL}/api/zuelpay-initiate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -348,7 +349,7 @@ async function handleWalletTopUp(amount = 500) {
       stage: 'Verifying ZuelPay webhook & syncing Firestore balance...'
     });
 
-    const webhookRes = await fetch('/api/zuelpay-initiate', {
+    const webhookRes = await fetch(`${API_BASE_URL}/api/zuelpay-initiate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -408,7 +409,7 @@ async function dispatchSignupOtpEmail({ email, name, campusId, otp }) {
     renderMain();
   }
   try {
-    const res = await fetch('/api/send-otp', {
+    const res = await fetch(`${API_BASE_URL}/api/send-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, name, campusId, otp })
@@ -2148,7 +2149,7 @@ async function confirmZuelPayCallback() {
   };
 
   try {
-    const res = await fetch('/api/zuelpay-initiate', {
+    const res = await fetch(`${API_BASE_URL}/api/zuelpay-initiate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2247,7 +2248,7 @@ async function placePrepaidOrder() {
   if (state.paymentMethod === 'upi' || state.paymentMethod === 'card') {
     let session = null;
     try {
-      const response = await fetch('/api/zuelpay-initiate', {
+      const response = await fetch(`${API_BASE_URL}/api/zuelpay-initiate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
