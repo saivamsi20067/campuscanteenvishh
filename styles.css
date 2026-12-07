@@ -1987,54 +1987,536 @@ h1, h2, h3, h4 {
 }
 
 .zuelpay-modal-card {
-  max-width: 460px;
+  max-width: 470px;
+  padding: 0;
+  overflow: hidden;
 }
 
-.zuelpay-portal-box {
-  background: linear-gradient(145deg, rgba(15, 23, 42, 0.96) 0%, rgba(30, 41, 59, 0.95) 100%);
-  color: #f8fafc;
-  border-radius: var(--radius-md);
-  padding: 18px;
-  display: flex;
+.wallet-topup-card {
   flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+}
+
+.wallet-topup-head {
+  display: flex;
+  justify-content: space-between;
   align-items: center;
   gap: 12px;
-  text-align: center;
+  flex-wrap: wrap;
 }
 
-.zuelpay-qr-frame {
-  width: 196px;
-  height: 196px;
-  border-radius: 16px;
-  background: #ffffff;
-  padding: 14px;
+.wallet-topup-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.wallet-topup-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  letter-spacing: 0.02em;
+}
+
+.wallet-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wallet-chip {
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(180, 83, 9, 0.25);
+  background: rgba(255, 255, 255, 0.85);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.22s ease;
+}
+
+.wallet-chip:hover {
+  border-color: var(--brand-amber);
+  background: rgba(254, 243, 199, 0.7);
+}
+
+.wallet-chip.active {
+  background: linear-gradient(135deg, #d97706, #b45309);
+  border-color: #b45309;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(180, 83, 9, 0.24);
+}
+
+.wallet-custom-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.wallet-rupee-input-wrap {
+  position: relative;
+  flex: 1 1 170px;
+}
+
+.wallet-rupee-prefix {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-weight: 700;
+  color: var(--ink-secondary);
+  pointer-events: none;
+}
+
+.wallet-rupee-input {
+  padding-left: 28px;
+  font-weight: 600;
+}
+
+.wallet-history-panel {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.wallet-history-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 10px;
+}
+
+.wallet-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wallet-history-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.65);
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  font-size: 12.5px;
+}
+
+.wallet-history-meta {
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+}
+
+.wallet-credit-amt {
+  font-weight: 800;
+  color: #059669;
+  white-space: nowrap;
+}
+
+/* Native ZuelPay Fintech Checkout Sheet */
+.zp-sheet {
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, #fffdf9 0%, #fff8ef 100%);
+  color: var(--ink);
+}
+
+.zp-header {
+  padding: 18px 20px 16px;
+  background: linear-gradient(135deg, #431407 0%, #7c2d12 52%, #b45309 100%);
+  color: #fff7ed;
+}
+
+.zp-header-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.zp-header .icon-btn {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+}
+
+.zp-brand-wrap {
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 10px;
 }
 
-.zuelpay-qr-frame svg,
-.zuelpay-qr-frame img {
+.zp-crest {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  object-fit: contain;
+  background: rgba(255, 255, 255, 0.94);
+  padding: 4px;
+}
+
+.zp-brand-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.zp-secured-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fed7aa;
+}
+
+.zp-secured-pill svg {
+  width: 11px;
+  height: 11px;
+}
+
+.zp-context-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.zp-context-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.zp-context-sub {
+  font-size: 12px;
+  color: #fed7aa;
+  margin-top: 2px;
+}
+
+.zp-amount-col {
+  text-align: right;
+}
+
+.zp-amount-total {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+  line-height: 1.1;
+}
+
+.zp-timer-pill {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  font-size: 11px;
+  font-weight: 600;
+  color: #fef3c7;
+}
+
+.zp-timer-pill.expired {
+  background: rgba(220, 38, 38, 0.85);
+  color: #ffffff;
+}
+
+.zp-method-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 14px 20px 0;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(120, 53, 15, 0.08);
+}
+
+.zp-method-tab {
+  border: none;
+  background: transparent;
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition: all 0.22s ease;
+}
+
+.zp-method-tab.active {
+  background: #ffffff;
+  color: var(--ink);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+
+.zp-tab-body {
+  padding: 16px 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.zp-qr-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: #ffffff;
+  border: 1px solid rgba(180, 83, 9, 0.16);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+}
+
+.zp-qr-box {
+  position: relative;
+  width: 148px;
+  height: 148px;
+  flex-shrink: 0;
+  padding: 10px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.zp-qr-box img,
+.zp-qr-box svg {
   width: 100%;
   height: 100%;
   display: block;
 }
 
-.zuelpay-status-row {
-  width: 100%;
+.zp-corner {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-color: #d97706;
+  border-style: solid;
+}
+
+.zp-corner.tl { top: 4px; left: 4px; border-width: 2.5px 0 0 2.5px; border-top-left-radius: 4px; }
+.zp-corner.tr { top: 4px; right: 4px; border-width: 2.5px 2.5px 0 0; border-top-right-radius: 4px; }
+.zp-corner.bl { bottom: 4px; left: 4px; border-width: 0 0 2.5px 2.5px; border-bottom-left-radius: 4px; }
+.zp-corner.br { bottom: 4px; right: 4px; border-width: 0 2.5px 2.5px 0; border-bottom-right-radius: 4px; }
+
+.zp-qr-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.zp-app-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.zp-app-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #fffbeb;
+  border: 1px solid rgba(217, 119, 6, 0.2);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.zp-app-chip svg {
+  width: 13px;
+  height: 13px;
+}
+
+.zp-vpa-copy {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  word-break: break-all;
+}
+
+.zp-quick-apps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.zp-quick-app-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--glass-border);
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: transform 0.18s ease, border-color 0.18s ease;
+}
+
+.zp-quick-app-btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--brand-amber);
+}
+
+.zp-quick-app-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.zp-vpa-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.zp-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.zp-vpa-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.zp-verify-btn {
+  flex-shrink: 0;
+  padding: 10px 14px;
+}
+
+.zp-vpa-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 8px;
+}
+
+.zp-vpa-badge svg {
+  width: 14px;
+  height: 14px;
+}
+
+.zp-vpa-badge.valid {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+.zp-vpa-badge.error {
+  background: rgba(239, 68, 68, 0.1);
+  color: #b91c1c;
+}
+
+.zp-card-label-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  padding: 9px 12px;
-  border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.08);
 }
 
-.zuelpay-deep-link-btn {
+.zp-card-brand-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(180, 83, 9, 0.12);
+  color: #92400e;
+}
+
+.zp-pay-btn {
   width: 100%;
-  text-decoration: none;
+}
+
+.zp-stage-panel {
+  padding: 36px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.zp-stage-panel h3 {
+  margin: 0;
+  font-size: 19px;
+}
+
+.zp-stage-panel p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.zp-spinner-ring {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 3.5px solid rgba(217, 119, 6, 0.2);
+  border-top-color: #d97706;
+  animation: zpSpin 0.8s linear infinite;
+}
+
+@keyframes zpSpin {
+  to { transform: rotate(360deg); }
+}
+
+.zp-check-circle {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 10px 24px rgba(16, 185, 129, 0.35);
+  animation: zpPopIn 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.zp-check-circle svg {
+  width: 28px;
+  height: 28px;
+}
+
+@keyframes zpPopIn {
+  0% { transform: scale(0.4); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.zp-trust-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 11px 16px;
+  background: rgba(120, 53, 15, 0.05);
+  border-top: 1px solid rgba(120, 53, 15, 0.1);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.zp-trust-footer svg {
+  width: 12px;
+  height: 12px;
 }
 
 /* Full-Screen Glassmorphism Wallet Top-Up Processing Overlay */
@@ -2534,5 +3016,27 @@ h1, h2, h3, h4 {
   .welcome-metrics,
   .card-grid-2 {
     grid-template-columns: 1fr;
+  }
+
+  .zp-qr-card {
+    flex-direction: column;
+    text-align: center;
+  }
+
+  .zp-app-badges {
+    justify-content: center;
+  }
+
+  .zp-quick-apps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .zp-context-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .zp-amount-col {
+    text-align: left;
   }
 }

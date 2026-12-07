@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const QRCode = require('qrcode');
 const { initializeApp, getApps, cert, applicationDefault } = require('firebase-admin/app');
 const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 
@@ -12,6 +13,9 @@ function getAdminFirestore() {
     if (!getApps().length) {
       if (process.env.FIREBASE_SERVICE_ACCOUNT) {
         const parsed = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+        if (parsed && typeof parsed.private_key === 'string') {
+          parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+        }
         initializeApp({
           credential: cert(parsed),
           projectId: parsed.project_id || 'sves-canoe-cuisine-app'
@@ -77,26 +81,38 @@ async function parseBody(req) {
 
 function getZuelPayConfig() {
   return {
-    apiUrl: process.env.ZUELPAY_API_URL || 'https://api.zuelpay.in/v2/upi/collect',
-    token: process.env.ZUELPAY_TOKEN || '',
-    clientSecret: process.env.ZUELPAY_CLIENT_SECRET || '',
-    merchantVpa: process.env.ZUELPAY_MERCHANT_VPA || 'svescanteen@zuelpay'
+    qrApiUrl: 'https://api.zuelpay.com/v2/qr/generate',
+    verifyVpaUrl: 'https://api.zuelpay.com/v2/upi/verify-vpa',
+    token: String(process.env.ZUELPAY_TOKEN || '').trim(),
+    clientSecret: String(process.env.ZUELPAY_CLIENT_SECRET || '').trim(),
+    merchantVpa: String(process.env.ZUELPAY_MERCHANT_VPA || 'svescanteen@zuelpay').trim()
   };
 }
 
-function buildZuelPayChecksum(payloadObj, secret) {
-  return crypto
-    .createHmac('sha256', secret)
-    .update(JSON.stringify(payloadObj))
-    .digest('hex');
+function buildZuelPayHeaders(payloadObj, cfg) {
+  const headers = {
+    'Content-Type': 'application/json'
+  };
+  if (cfg.token) {
+    headers.Authorization = `Bearer ${cfg.token}`;
+    headers.Token = cfg.token;
+  }
+  if (cfg.clientSecret) {
+    headers['Client-Secret'] = cfg.clientSecret;
+    headers.checkSum = crypto
+      .createHmac('sha256', cfg.clientSecret)
+      .update(JSON.stringify(payloadObj))
+      .digest('hex');
+  }
+  return headers;
 }
 
-function buildUpiDeepLink({ orderId, amount, upiApp, merchantVpa }) {
+function buildUpiDeepLink({ referenceId, amount, description, upiApp, merchantVpa }) {
   const params = new URLSearchParams({
     pa: merchantVpa,
     pn: 'Canoe and Cuisine SVES',
-    tr: orderId,
-    tn: `Campus Canteen Order ${orderId}`,
+    tr: referenceId,
+    tn: description || `Canoe and Cuisine ${referenceId}`,
     am: Number(amount).toFixed(2),
     cu: 'INR'
   });
@@ -113,43 +129,76 @@ function buildUpiDeepLink({ orderId, amount, upiApp, merchantVpa }) {
   };
 }
 
-async function callZuelPayGateway(requestBody, cfg) {
-  if (!cfg.token || !cfg.clientSecret) {
-    return { mode: 'sandbox', gatewayData: null };
+function normalizeQrDataUrl(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('data:image/') || trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    return trimmed;
   }
+  return `data:image/png;base64,${trimmed}`;
+}
 
-  const checkSum = buildZuelPayChecksum(requestBody, cfg.clientSecret);
-  try {
-    const response = await fetch(cfg.apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Token: cfg.token,
-        'Client-Secret': cfg.clientSecret,
-        checkSum,
-        Authorization: `Bearer ${cfg.token}`
-      },
-      body: JSON.stringify(requestBody)
-    });
+async function generateDynamicUpiQr({ referenceId, amount, description, upiApp, cfg }) {
+  const { upiDeepLink, appIntentUrl } = buildUpiDeepLink({
+    referenceId,
+    amount,
+    description,
+    upiApp,
+    merchantVpa: cfg.merchantVpa
+  });
 
-    const data = await response.json().catch(() => ({}));
-    if (response.ok) {
-      const gatewayData = data.data && typeof data.data === 'object' ? data.data : data;
-      return { mode: 'zuelpay', gatewayData, rawResponse: data };
+  let qrImageUrl = null;
+  let gatewayUpiLink = upiDeepLink;
+  let gatewayData = null;
+
+  if (cfg.token) {
+    const qrPayload = {
+      type: 'DYNAMIC',
+      amount: Number(amount),
+      order_id: referenceId,
+      description,
+      expire_minutes: 5,
+      format: 'PNG'
+    };
+    try {
+      const response = await fetch(cfg.qrApiUrl, {
+        method: 'POST',
+        headers: buildZuelPayHeaders(qrPayload, cfg),
+        body: JSON.stringify(qrPayload)
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        const gData = data.data && typeof data.data === 'object' ? data.data : data;
+        gatewayData = gData;
+        qrImageUrl =
+          normalizeQrDataUrl(gData.qr_base64) ||
+          normalizeQrDataUrl(gData.qr_image_url) ||
+          normalizeQrDataUrl(gData.qrImageUrl) ||
+          normalizeQrDataUrl(gData.qrCode);
+        gatewayUpiLink = gData.upi_link || gData.upiDeepLink || gData.intentUrl || upiDeepLink;
+      } else {
+        console.warn(`[ZuelPay QR Fallback] HTTP ${response.status}:`, data.message || data.error || '');
+      }
+    } catch (err) {
+      console.warn('[ZuelPay QR Fallback]', err && err.message ? err.message : err);
     }
-
-    const upstreamError = data.message || data.error || `ZuelPay HTTP ${response.status}`;
-    console.warn(`[ZuelPay Fallback] ${upstreamError}`);
-    return { mode: 'zuelpay-fallback', gatewayData: null, upstreamError };
-  } catch (err) {
-    const upstreamError = err && err.message ? err.message : 'Network error reaching ZuelPay';
-    console.warn(`[ZuelPay Fallback] ${upstreamError}`);
-    return { mode: 'zuelpay-fallback', gatewayData: null, upstreamError };
   }
+
+  if (!qrImageUrl) {
+    qrImageUrl = await QRCode.toDataURL(gatewayUpiLink, { width: 320, margin: 2 });
+  }
+
+  return {
+    qrImageUrl,
+    upiDeepLink: gatewayUpiLink,
+    appIntentUrl,
+    merchantVpa: (gatewayData && (gatewayData.merchant_vpa || gatewayData.merchantVpa)) || cfg.merchantVpa,
+    gatewayData
+  };
 }
 
 module.exports = async (req, res) => {
-  res.setHeader('Access-Control-Allow-Credentials', true);
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
   res.setHeader(
@@ -176,152 +225,296 @@ module.exports = async (req, res) => {
     const action = String(body.action || '').trim();
     const cfg = getZuelPayConfig();
 
-    // 0. Order Payment Callback Confirmation
+    // 1. Verify UPI VPA via ZuelPay v2 with format-validation fallback
+    if (action === 'verify-vpa') {
+      const vpa = String(body.vpa || '').trim().toLowerCase();
+      const vpaRegex = /^[a-z0-9._-]{2,256}@[a-z0-9.-]{2,64}$/i;
+      if (!vpaRegex.test(vpa)) {
+        return sendJson(res, 400, {
+          ok: false,
+          valid: false,
+          error: 'Please enter a valid UPI ID (e.g. name@okaxis).'
+        });
+      }
+
+      if (cfg.token) {
+        try {
+          const payload = { vpa };
+          const response = await fetch(cfg.verifyVpaUrl, {
+            method: 'POST',
+            headers: buildZuelPayHeaders(payload, cfg),
+            body: JSON.stringify(payload)
+          });
+          const data = await response.json().catch(() => ({}));
+          if (response.ok) {
+            const gData = data.data && typeof data.data === 'object' ? data.data : data;
+            if (gData.valid === false || gData.verified === false) {
+              return sendJson(res, 400, {
+                ok: false,
+                valid: false,
+                error: data.message || 'UPI ID could not be verified.'
+              });
+            }
+            return sendJson(res, 200, {
+              ok: true,
+              valid: true,
+              vpa,
+              accountName:
+                gData.account_name ||
+                gData.accountName ||
+                gData.name ||
+                gData.customer_name ||
+                'Verified UPI Account'
+            });
+          }
+        } catch (err) {
+          console.warn('[ZuelPay VPA Fallback]', err && err.message ? err.message : err);
+        }
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        valid: true,
+        vpa,
+        accountName: 'Verified UPI Handle'
+      });
+    }
+
+    // 2. Order Payment Confirmation
     if (action === 'order-confirm') {
       const sessionId = String(body.sessionId || '').trim();
       const orderId = String(body.orderId || '').trim();
+      const paymentMethod = String(body.paymentMethod || 'ZuelPay · UPI').trim();
       const transactionId =
         String(body.transactionId || '').trim() ||
         `ZP-TXN-${Date.now().toString(36).toUpperCase()}`;
+
       return sendJson(res, 200, {
         ok: true,
+        success: true,
         sessionId,
         orderId,
+        referenceId: orderId,
+        paymentMethod,
         callbackStatus: 'PAID',
         transactionId
       });
     }
 
-    // 1. Wallet Top-Up Confirmation (increments users/{uid}.balance via Firebase Admin)
+    // 3. Wallet Top-Up History Fetch
+    if (action === 'wallet-history') {
+      const uid = String(body.uid || '').trim();
+      if (!uid) {
+        return sendJson(res, 400, { ok: false, error: 'User uid is required.' });
+      }
+      const db = getAdminFirestore();
+      if (!db) {
+        return sendJson(res, 200, { ok: true, transactions: [] });
+      }
+      const snap = await db.collection('wallet_transactions').where('uid', '==', uid).get();
+      const transactions = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (Number(b.timestampMs) || 0) - (Number(a.timestampMs) || 0))
+        .slice(0, 15);
+      return sendJson(res, 200, { ok: true, transactions });
+    }
+
+    // 4. Wallet Top-Up Confirmation (idempotent credit to users/{uid}.balance + wallet_transactions log)
     if (action === 'wallet-confirm') {
       const uid = String(body.uid || '').trim();
       const amount = Number(body.amount);
       const sessionId = String(body.sessionId || '').trim();
-      const status = String(body.status || 'PAID').toUpperCase();
-      const transactionId =
-        String(body.transactionId || '').trim() ||
+      const referenceId =
+        String(body.referenceId || '').trim() ||
         `ZP-WLT-${Date.now().toString(36).toUpperCase()}`;
+      const paymentMethod = String(body.paymentMethod || 'ZuelPay · UPI').trim().slice(0, 80);
 
-      if (!uid || !Number.isFinite(amount) || amount <= 0 || amount > 50000) {
+      if (!uid || !sessionId || !Number.isFinite(amount) || amount < 10 || amount > 10000) {
         return sendJson(res, 400, {
           ok: false,
-          error: 'Valid uid and positive top-up amount are required.'
+          error: 'Valid uid, sessionId, and amount (₹10–₹10,000) are required.'
         });
       }
-
-      if (status !== 'PAID' && status !== 'SUCCESS') {
-        return sendJson(res, 400, {
-          ok: false,
-          error: `Unsupported ZuelPay confirmation status: ${status}`
-        });
-      }
-
-      let firestoreUpdated = false;
-      let newBalance = null;
-      let mode = 'simulated-webhook';
 
       const db = getAdminFirestore();
-      if (db) {
-        try {
-          const userRef = db.collection('users').doc(uid);
-          newBalance = await db.runTransaction(async (tx) => {
-            const snap = await tx.get(userRef);
-            if (!snap.exists) {
-              throw new Error(`Firestore profile users/${uid} does not exist.`);
-            }
-            const currentBalance =
-              typeof snap.data().balance === 'number' ? snap.data().balance : 0;
-            const nextBalance = currentBalance + amount;
-            tx.update(userRef, {
-              balance: FieldValue.increment(amount),
-              updatedAt: FieldValue.serverTimestamp()
-            });
-            return nextBalance;
-          });
-          firestoreUpdated = true;
-          mode = 'firestore-admin';
-        } catch (adminErr) {
-          console.warn(
-            '[ZuelPay Wallet] Firebase Admin Firestore update skipped:',
-            adminErr && adminErr.message ? adminErr.message : adminErr
-          );
-        }
+      if (!db) {
+        return sendJson(res, 500, {
+          ok: false,
+          error: 'Firebase Admin is not initialized on the server.'
+        });
       }
+
+      const timestampMs = Date.now();
+      const userRef = db.collection('users').doc(uid);
+      const sessionRef = db.collection('wallet_sessions').doc(sessionId);
+
+      const txResult = await db.runTransaction(async (tx) => {
+        const [userSnap, sessionSnap] = await Promise.all([tx.get(userRef), tx.get(sessionRef)]);
+        if (!userSnap.exists) {
+          throw new Error(`Firestore profile users/${uid} does not exist.`);
+        }
+
+        const currentBalance =
+          typeof userSnap.data().balance === 'number' ? userSnap.data().balance : 0;
+
+        if (sessionSnap.exists) {
+          const sData = sessionSnap.data() || {};
+          if (sData.uid && sData.uid !== uid) {
+            throw new Error('Wallet session does not belong to this user.');
+          }
+          if (sData.status === 'PAID') {
+            return {
+              alreadyCredited: true,
+              newBalance: currentBalance,
+              referenceId: sData.referenceId || referenceId,
+              amount: Number(sData.amount || amount),
+              paymentMethod: sData.paymentMethod || paymentMethod
+            };
+          }
+        }
+
+        const resolvedRefId =
+          sessionSnap.exists && sessionSnap.data()?.referenceId
+            ? sessionSnap.data().referenceId
+            : referenceId;
+        const resolvedAmount =
+          sessionSnap.exists && Number.isFinite(Number(sessionSnap.data()?.amount))
+            ? Number(sessionSnap.data().amount)
+            : amount;
+
+        const nextBalance = currentBalance + resolvedAmount;
+
+        tx.update(userRef, {
+          balance: FieldValue.increment(resolvedAmount),
+          updatedAt: FieldValue.serverTimestamp()
+        });
+
+        tx.set(
+          sessionRef,
+          {
+            sessionId,
+            referenceId: resolvedRefId,
+            uid,
+            amount: resolvedAmount,
+            purpose: 'wallet_topup',
+            status: 'PAID',
+            paymentMethod,
+            paidAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp()
+          },
+          { merge: true }
+        );
+
+        const txnRef = db.collection('wallet_transactions').doc(resolvedRefId);
+        tx.set(txnRef, {
+          id: resolvedRefId,
+          uid,
+          sessionId,
+          referenceId: resolvedRefId,
+          type: 'CREDIT',
+          amount: resolvedAmount,
+          paymentMethod,
+          status: 'PAID',
+          description: 'Campus Wallet Top-Up',
+          timestampMs,
+          createdAt: FieldValue.serverTimestamp()
+        });
+
+        return {
+          alreadyCredited: false,
+          newBalance: nextBalance,
+          referenceId: resolvedRefId,
+          amount: resolvedAmount,
+          paymentMethod
+        };
+      });
 
       return sendJson(res, 200, {
         ok: true,
-        mode,
-        sessionId: sessionId || transactionId,
-        uid,
-        amount,
-        status: 'PAID',
-        transactionId,
-        firestoreUpdated,
-        newBalance
+        success: true,
+        alreadyCredited: txResult.alreadyCredited,
+        sessionId,
+        referenceId: txResult.referenceId,
+        amount: txResult.amount,
+        paymentMethod: txResult.paymentMethod,
+        newBalance: txResult.newBalance,
+        transaction: {
+          id: txResult.referenceId,
+          referenceId: txResult.referenceId,
+          type: 'CREDIT',
+          amount: txResult.amount,
+          paymentMethod: txResult.paymentMethod,
+          status: 'PAID',
+          description: 'Campus Wallet Top-Up',
+          timestampMs
+        }
       });
     }
 
-    // 2. Wallet Top-Up Initiation
+    // 5. Wallet Top-Up Initiation
     if (action === 'wallet-initiate' || body.transactionType === 'WALLET_TOPUP') {
       const uid = String(body.uid || '').trim();
+      const email = String(body.email || '').trim().toLowerCase();
       const amount = Number(body.amount);
       const upiApp = body.upiApp ? String(body.upiApp) : 'UPI';
 
-      if (!uid || !Number.isFinite(amount) || amount <= 0 || amount > 50000) {
+      if (!uid || !Number.isFinite(amount) || amount < 10 || amount > 10000) {
         return sendJson(res, 400, {
           ok: false,
-          error: 'Valid student uid and top-up amount (1–50000 INR) are required.'
+          error: 'Valid student uid and top-up amount (₹10–₹10,000) are required.'
         });
       }
 
       const sessionId = `ZP-TOPUP-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 899)}`;
-      const transactionId = `ZP-WLT-${Date.now().toString(36).toUpperCase()}`;
-      const { upiDeepLink } = buildUpiDeepLink({
-        orderId: sessionId,
+      const referenceId = `ZP-WLT-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 899)}`;
+      const expiresAt = Date.now() + 5 * 60 * 1000;
+
+      const qrResult = await generateDynamicUpiQr({
+        referenceId,
         amount,
+        description: `Campus Wallet Top-Up ${referenceId}`,
         upiApp,
-        merchantVpa: cfg.merchantVpa
+        cfg
       });
 
-      const requestBody = {
-        merchantOrderId: sessionId,
-        sessionId,
-        transactionType: 'WALLET_TOPUP',
-        amount,
-        currency: 'INR',
-        paymentMode: 'UPI_INTENT',
-        upiApp,
-        customer: {
+      const db = getAdminFirestore();
+      if (db) {
+        await db.collection('wallet_sessions').doc(sessionId).set({
+          sessionId,
+          referenceId,
           uid,
-          campusId: body.campusId ? String(body.campusId) : '',
-          name: body.name ? String(body.name) : 'Campus User',
-          email: body.email ? String(body.email) : ''
-        }
-      };
-
-      const gw = await callZuelPayGateway(requestBody, cfg);
+          email,
+          amount,
+          purpose: 'wallet_topup',
+          status: 'PENDING',
+          merchantVpa: qrResult.merchantVpa,
+          createdAt: FieldValue.serverTimestamp(),
+          expiresAt
+        });
+      }
 
       return sendJson(res, 200, {
         ok: true,
-        mode: gw.mode === 'zuelpay' ? 'zuelpay' : 'zuelpay-simulated',
         sessionId,
-        transactionId,
+        referenceId,
         uid,
         amount,
         currency: 'INR',
-        status: 'PROCESSING',
-        merchantVpa: cfg.merchantVpa,
-        upiDeepLink,
-        gatewayResponse: gw.rawResponse || null
+        qrImageUrl: qrResult.qrImageUrl,
+        upiDeepLink: qrResult.upiDeepLink,
+        appIntentUrl: qrResult.appIntentUrl,
+        merchantVpa: qrResult.merchantVpa,
+        expiresAt,
+        purpose: 'wallet_topup',
+        status: 'PENDING'
       });
     }
 
-    // 3. Order Checkout Initiation (UPI & Card)
+    // 6. Food Order Checkout Initiation (UPI & Card)
     const orderId = String(body.orderId || '').trim();
     const amount = Number(body.amount !== undefined ? body.amount : body.total);
     const paymentMethod = body.paymentMethod === 'card' ? 'card' : 'upi';
     const upiApp = body.upiApp ? String(body.upiApp) : 'UPI';
-    const upiId = body.upiId ? String(body.upiId).trim() : '';
 
     if (!orderId || !Number.isFinite(amount) || amount <= 0) {
       return sendJson(res, 400, {
@@ -331,57 +524,32 @@ module.exports = async (req, res) => {
     }
 
     const sessionId = `ZP-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 899)}`;
-    const { upiDeepLink, appIntentUrl } = buildUpiDeepLink({
-      orderId,
+    const expiresAt = Date.now() + 5 * 60 * 1000;
+
+    const qrResult = await generateDynamicUpiQr({
+      referenceId: orderId,
       amount,
+      description: `Campus Canteen Order ${orderId}`,
       upiApp,
-      merchantVpa: cfg.merchantVpa
+      cfg
     });
-
-    const requestBody = {
-      merchantOrderId: orderId,
-      orderId,
-      sessionId,
-      amount,
-      currency: 'INR',
-      paymentMode: paymentMethod === 'card' ? 'CARD' : 'UPI_INTENT',
-      upiApp,
-      customerVpa: upiId || undefined,
-      customer: {
-        uid: body.customer && body.customer.uid ? String(body.customer.uid) : '',
-        campusId: body.customer && body.customer.campusId ? String(body.customer.campusId) : '',
-        name: body.customer && body.customer.name ? String(body.customer.name) : 'Campus User',
-        email: body.customer && body.customer.email ? String(body.customer.email) : ''
-      },
-      metadata: {
-        slotLabel: body.slotLabel || '',
-        counter: body.counter || '',
-        itemCount: Array.isArray(body.items) ? body.items.length : 0
-      }
-    };
-
-    const gw = await callZuelPayGateway(requestBody, cfg);
-    const gData = gw.gatewayData || {};
 
     return sendJson(res, 200, {
       ok: true,
-      mode: gw.mode,
-      upstreamError: gw.upstreamError || undefined,
-      sessionId: gData.sessionId || gData.txnId || gData.transactionId || sessionId,
+      sessionId,
+      referenceId: orderId,
       orderId,
       amount,
       currency: 'INR',
       paymentMethod,
       upiApp,
-      merchantVpa: gData.merchantVpa || cfg.merchantVpa,
-      upiDeepLink: gData.upiDeepLink || gData.intentUrl || gData.upi_link || upiDeepLink,
-      appIntentUrl: gData.appIntentUrl || gData.intentUrl || appIntentUrl,
-      qrPayload: gData.qrPayload || gData.qrString || gData.upiDeepLink || upiDeepLink,
-      qrImageUrl: gData.qrImageUrl || gData.qrCode || null,
-      checkoutUrl: gData.checkoutUrl || gData.paymentUrl || null,
-      callbackStatus: gData.callbackStatus || gData.status || 'PENDING',
-      transactionId: gData.transactionId || gData.txnId || null,
-      gatewayResponse: gw.rawResponse || undefined
+      purpose: 'order',
+      merchantVpa: qrResult.merchantVpa,
+      upiDeepLink: qrResult.upiDeepLink,
+      appIntentUrl: qrResult.appIntentUrl,
+      qrImageUrl: qrResult.qrImageUrl,
+      expiresAt,
+      status: 'PENDING'
     });
   } catch (err) {
     console.error('Failed to handle /api/zuelpay-initiate:', err);

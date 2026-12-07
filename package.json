@@ -5,6 +5,7 @@
   "description": "Canoe and Cuisine — Sri Vishnu Educational Society campus canteen backend API",
   "dependencies": {
     "firebase-admin": "^14.5.1",
-    "nodemailer": "^10.6.4"
+    "nodemailer": "^10.6.4",
+    "qrcode": "^1.5.4"
   }
 }
