@@ -140,8 +140,6 @@ let activeQrOrderId = null;
 let activeInfoTopic = null;
 let contactTicketId = '';
 let isProcessingPayment = false;
-let cameraStream = null;
-let cameraNote = '';
 let shouldAnimateView = true;
 let authError = '';
 let authNotFoundId = '';
@@ -758,9 +756,9 @@ function renderWelcomeView() {
         <p>Pay instantly via GPay/PhonePe UPI, Card, or Campus Wallet and lock in your exact lecture-break arrival time.</p>
       </div>
       <div class="step-card">
-        <div class="step-num">03 · SCAN COUNTER QR</div>
-        <h3>Approve Order Pickup</h3>
-        <p>When your food arrives at the counter, scan the canteen QR code in Orders to approve handover in one tap.</p>
+        <div class="step-num">03 · SHOW PICKUP QR</div>
+        <h3>Collect at Canteen Stall</h3>
+        <p>Show your order QR pass at the canteen stall to verify your order and collect your meal.</p>
       </div>
     </section>
 
@@ -1037,7 +1035,7 @@ function renderLoginView() {
     <section class="login-wrapper">
       ${renderAuthBrandSide(
     'Prepaid meals, synced with your class schedule.',
-    'Sign in with your Sri Vishnu campus ID to pay via UPI, Card, or Campus Wallet and confirm pickups via counter QR scan.'
+    'Sign in with your Sri Vishnu campus ID to pay via UPI, Card, or Campus Wallet and show your pickup QR at the stall.'
   )}
 
       <div class="login-form-side">
@@ -1112,7 +1110,7 @@ function renderSignupView() {
         <p class="form-sub">
           ${signupStep === 1
       ? 'Step 1 of 2: Enter your College ID, set a password, and request your verification OTP.'
-      : 'Step 2 of 2: Enter the 6-digit OTP sent to your campus email to activate your ₹500 starter wallet.'
+      : 'Step 2 of 2: Enter the 6-digit OTP sent to your campus email to activate your Campus Canteen account.'
     }
         </p>
 
@@ -1287,8 +1285,8 @@ function renderOrdersView() {
   return `
     <div class="menu-header-bar">
       <div>
-        <p class="eyebrow">LIVE PICKUP & QR HANDOVER</p>
-        <h1>Prepaid Orders & Counter Approval</h1>
+        <p class="eyebrow">ORDER PASS · SHOW AT STALL</p>
+        <h1>My Orders &amp; Pickup QR</h1>
       </div>
       <button class="btn btn-primary" data-nav="menu">+ New Prepaid Order</button>
     </div>
@@ -1301,12 +1299,12 @@ function renderOrdersView() {
           const isApproved = order.status === 'Approved & Picked Up';
           const remainingMs = order.arrivalTimeMs - now;
           const remainingMins = Math.max(0, Math.ceil(remainingMs / 60000));
-          const isReady = !isApproved && (remainingMins === 0 || order.status === 'Ready for Pickup');
+          const isReady = !isApproved && order.status === 'Ready for Pickup';
 
           let statusLabel = order.status;
           let statusClass = 'preparing';
           if (isApproved) {
-            statusLabel = 'Approved & Picked Up ✓';
+            statusLabel = 'Picked Up ✓';
             statusClass = 'approved';
           } else if (order.status === 'Paid') {
             statusLabel = 'Paid ✓';
@@ -1330,8 +1328,8 @@ function renderOrdersView() {
 
                     <div class="order-timing-grid">
                       <div>
-                        <span>Wait Remaining</span>
-                        <strong>${isApproved ? 'Completed' : isReady ? 'Ready Now' : `${remainingMins} min`}</strong>
+                        <span>Est. Prep Wait</span>
+                        <strong>${isApproved ? 'Completed' : isReady ? 'Ready Now' : remainingMins === 0 ? 'In Kitchen' : `${remainingMins} min`}</strong>
                       </div>
                       <div>
                         <span>Food Arrival Time</span>
@@ -1357,12 +1355,12 @@ function renderOrdersView() {
               ? `
                           <div class="order-qr-bar">
                             <div>
-                              <strong style="font-size: 13px; color: #047857;">Canteen Handover Approved</strong>
+                              <strong style="font-size: 13px; color: #047857;">Order Handed Over</strong>
                               <div style="font-size: 12px; color: var(--ink-secondary);">
-                                Counter QR scanned & verified at ${formatClock(order.approvedAt || now)}
+                                Verified at canteen stall · ${formatClock(order.approvedAt || now)}
                               </div>
                             </div>
-                            <span class="status-pill approved">Verified ✓</span>
+                            <span class="status-pill approved">Picked Up ✓</span>
                           </div>
                         `
               : `
@@ -1372,19 +1370,15 @@ function renderOrdersView() {
                             </div>
                             <div style="flex: 1;">
                               <div style="font-size: 13px; font-weight: 700; color: var(--ink);">
-                                About to receive your order?
+                                Show this QR at the canteen stall
                               </div>
                               <div style="font-size: 12px; color: var(--ink-secondary); margin-bottom: 8px;">
-                                Scan the canteen counter QR code to complete pickup approval.
+                                Present this order QR code to the stall staff at ${order.counter}. Order status is updated by the canteen.
                               </div>
                               <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                                 <button class="btn btn-primary btn-sm" data-open-qr="${order.id}">
-                                  ${ICONS.qr}<span>Scan Counter QR</span>
+                                  ${ICONS.qr}<span>Show Pickup QR</span>
                                 </button>
-                                ${!isReady
-                ? `<button class="btn btn-secondary btn-sm" data-mark-ready="${order.id}">Mark Ready (Sim)</button>`
-                : ''
-              }
                               </div>
                             </div>
                           </div>
@@ -1799,8 +1793,8 @@ function openInfoModal(topic) {
             <span>Orders are prepared fresh to align with your chosen ASAP or lecture-break pickup slot at Canoe and Cuisine, Lake View.</span>
           </div>
           <div class="info-modal-section">
-            <strong>2. Counter QR Handover Approval</strong>
-            <span>When collecting your meal at Counter A or Express Shelf B, scan the canteen counter QR code in the Orders tab to complete handover approval.</span>
+            <strong>2. Stall QR Pickup Pass</strong>
+            <span>When collecting your meal at Counter A or Express Shelf B, show your order QR pass from the Orders tab to the canteen staff at the stall.</span>
           </div>
           <div class="info-modal-section">
             <strong>3. Allergen Responsibility</strong>
@@ -1880,18 +1874,10 @@ function closeInfoModal() {
   backdrop.setAttribute('aria-hidden', 'true');
 }
 
-function stopCameraStream() {
-  if (cameraStream) {
-    cameraStream.getTracks().forEach((t) => t.stop());
-    cameraStream = null;
-  }
-}
-
 function openQrModal(orderId) {
   const order = state.orders.find((o) => o.id === orderId);
   if (!order) return;
   activeQrOrderId = orderId;
-  cameraNote = '';
 
   const backdrop = document.getElementById('qr-modal-backdrop');
   const content = document.getElementById('qr-modal-content');
@@ -1900,33 +1886,27 @@ function openQrModal(orderId) {
     <div style="padding: 22px 24px;">
       <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px;">
         <div>
-          <p class="eyebrow">COUNTER PICKUP VERIFICATION</p>
-          <h2 id="qr-modal-title" style="font-size: 21px;">Scan Canteen QR to Approve</h2>
+          <p class="eyebrow">STALL PICKUP QR PASS</p>
+          <h2 id="qr-modal-title" style="font-size: 21px;">Show QR at Canteen Stall</h2>
           <p style="margin: 4px 0 0; font-size: 13px; color: var(--ink-secondary);">
             Order <strong>#${order.id}</strong> · ${order.counter} · <strong>${order.status}</strong>
           </p>
         </div>
-        <button id="close-qr-modal-btn" class="icon-btn" aria-label="Close QR scanner">✕</button>
+        <button id="close-qr-modal-btn" class="icon-btn" aria-label="Close QR pass">✕</button>
       </div>
 
       <div class="qr-scanner-stage">
         <div class="qr-viewfinder" id="qr-viewfinder">
           ${generateQrSvg(`VISHNU:${order.id}:${order.counter}`)}
-          <video id="qr-camera-video" class="qr-video-preview hidden" autoplay playsinline muted></video>
-          <div class="qr-laser"></div>
         </div>
-        <div style="text-align: center; font-size: 12px; color: #cbd5e1;">
-          Point your camera at the counter pickup QR stand or tap below to scan & approve receipt of your food.
+        <div style="text-align: center; font-size: 12.5px; color: #e2e8f0; line-height: 1.5;">
+          Show this QR pass to the canteen staff at <strong>${order.counter}</strong>. Order readiness and handover are handled by the canteen portal.
         </div>
-        <div id="qr-camera-note" style="font-size: 12px; color: #7dd3fc;">${cameraNote}</div>
       </div>
 
       <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 16px;">
-        <button id="confirm-qr-approval-btn" class="btn btn-primary btn-lg">
-          Scan Counter QR & Approve Pickup
-        </button>
-        <button id="enable-camera-btn" class="btn btn-secondary">
-          Enable Live Camera Viewfinder
+        <button type="button" id="close-qr-done-btn" class="btn btn-primary btn-lg">
+          Done
         </button>
       </div>
     </div>
@@ -1937,56 +1917,10 @@ function openQrModal(orderId) {
 }
 
 function closeQrModal() {
-  stopCameraStream();
   activeQrOrderId = null;
   const backdrop = document.getElementById('qr-modal-backdrop');
   backdrop.classList.remove('is-open');
   backdrop.setAttribute('aria-hidden', 'true');
-}
-
-async function enableCameraPreview() {
-  const noteEl = document.getElementById('qr-camera-note');
-  const videoEl = document.getElementById('qr-camera-video');
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    if (noteEl) noteEl.textContent = 'Camera unavailable in this browser — use instant counter QR scan above.';
-    return;
-  }
-  try {
-    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-    if (videoEl) {
-      videoEl.srcObject = cameraStream;
-      videoEl.classList.remove('hidden');
-    }
-    if (noteEl) noteEl.textContent = 'Camera active — align with the canteen counter QR code.';
-  } catch {
-    if (noteEl) noteEl.textContent = 'Camera permission declined — tap "Scan Counter QR & Approve Pickup" to verify.';
-  }
-}
-
-async function completeQrApproval() {
-  if (!activeQrOrderId) return;
-  const order = state.orders.find((o) => o.id === activeQrOrderId);
-  if (!order) return;
-
-  const approvedAt = Date.now();
-  order.status = 'Approved & Picked Up';
-  order.approvedAt = approvedAt;
-  saveState();
-
-  if (isFirebaseConfigured() && db && auth && auth.currentUser) {
-    try {
-      await updateDoc(doc(db, 'orders', order.id), {
-        status: 'Approved & Picked Up',
-        approvedAt
-      });
-    } catch (err) {
-      console.warn('Firestore QR approval sync skipped:', err && err.message ? err.message : err);
-    }
-  }
-
-  closeQrModal();
-  render();
-  showToast(`Order #${order.id} QR verified & approved by canteen!`);
 }
 
 function openTray() {
@@ -2318,7 +2252,8 @@ async function placePrepaidOrder() {
   saveState();
   closeTray();
   navigate('orders');
-  showToast(`Campus Wallet payment confirmed! Order #${token} ready at ${formatClock(estimate.arrivalMs)}.`);
+  showToast(`Campus Wallet payment confirmed! Order #${token} placed.`);
+  openQrModal(orderDraft.id);
 }
 
 function render() {
@@ -2496,19 +2431,6 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  const markReadyBtn = e.target.closest('[data-mark-ready]');
-  if (markReadyBtn) {
-    const ord = state.orders.find((o) => o.id === markReadyBtn.dataset.markReady);
-    if (ord) {
-      ord.status = 'Ready for Pickup';
-      ord.arrivalTimeMs = Date.now();
-      saveState();
-      renderMain();
-      showToast(`Order #${ord.id} is ready at ${ord.counter}. Scan QR to approve pickup.`);
-    }
-    return;
-  }
-
   if (e.target.id === 'tray-toggle-btn' || e.target.closest('#tray-toggle-btn')) {
     openTray();
     return;
@@ -2564,7 +2486,11 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  if (e.target.id === 'close-qr-modal-btn' || e.target.id === 'qr-modal-backdrop') {
+  if (
+    e.target.id === 'close-qr-modal-btn' ||
+    e.target.id === 'close-qr-done-btn' ||
+    e.target.id === 'qr-modal-backdrop'
+  ) {
     closeQrModal();
     return;
   }
@@ -2580,16 +2506,6 @@ document.addEventListener('click', (e) => {
 
   if (e.target.id === 'zuelpay-confirm-callback-btn') {
     confirmZuelPayCallback();
-    return;
-  }
-
-  if (e.target.id === 'confirm-qr-approval-btn') {
-    completeQrApproval();
-    return;
-  }
-
-  if (e.target.id === 'enable-camera-btn') {
-    enableCameraPreview();
     return;
   }
 
@@ -2737,7 +2653,7 @@ document.addEventListener('submit', async (e) => {
       role: signupRole,
       email,
       password,
-      balance: 500
+      balance: 0
     };
     signupStep = 2;
     dispatchSignupOtpEmail({
@@ -2808,7 +2724,7 @@ document.addEventListener('submit', async (e) => {
         name: pendingUser.name,
         role: pendingUser.role,
         email: pendingUser.email,
-        balance: 500,
+        balance: 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       };
@@ -2820,7 +2736,7 @@ document.addEventListener('submit', async (e) => {
         role: pendingUser.role,
         campusId: pendingUser.campusId,
         email: pendingUser.email,
-        balance: 500,
+        balance: 0,
         isFirebaseUser: true
       };
       authError = '';
@@ -2829,7 +2745,7 @@ document.addEventListener('submit', async (e) => {
       signupPending = null;
       signupOtpDelivery = '';
       saveState();
-      showToast(`Verified! Account activated for ${pendingUser.campusId} with ₹500 wallet.`);
+      showToast(`Verified! Account activated for ${pendingUser.campusId}.`);
       navigate('menu');
     } catch (err) {
       console.error('Firebase signup failed:', err);

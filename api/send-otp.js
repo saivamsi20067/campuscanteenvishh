@@ -171,7 +171,7 @@ module.exports = async (req, res) => {
       html: `
         <div style="font-family: Arial, sans-serif; padding: 20px; background-color: #fff9f3; color: #333;">
           <h2 style="color: #d97706;">Welcome to Canoe and Cuisine!</h2>
-          <p>Please use the verification passcode below to complete your registration and activate your ₹500 starter wallet balance:</p>
+          <p>Please use the verification passcode below to complete your registration and activate your Campus Canteen account:</p>
           <div style="font-size: 28px; font-weight: bold; letter-spacing: 4px; padding: 15px; background-color: #fef3c7; border: 1px solid #f59e0b; display: inline-block; border-radius: 6px; margin: 15px 0; color: #b45309;">
             ${otpCode}
           </div>
