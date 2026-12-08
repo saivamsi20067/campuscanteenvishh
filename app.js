@@ -119,7 +119,7 @@ function loadState() {
           ? parsed.user
           : null;
       return {
-        view: parsed.view === 'orders' ? 'login' : (parsed.view || 'welcome'),
+        view: parsed.view || 'welcome',
         user: savedUser,
         cart: parsed.cart || {},
         orders: Array.isArray(parsed.orders) ? parsed.orders : DEFAULT_ORDERS,
@@ -129,7 +129,7 @@ function loadState() {
         hideFlagged: Boolean(parsed.hideFlagged),
         selectedSlot: parsed.selectedSlot || 'asap',
         customTime: parsed.customTime || '',
-        paymentMethod: parsed.paymentMethod || 'upi',
+        paymentMethod: parsed.paymentMethod === 'wallet' ? 'wallet' : 'zuelpay',
         upiApp: parsed.upiApp || 'GPay',
         upiId: parsed.upiId || '',
         walletTransactions: Array.isArray(parsed.walletTransactions) ? parsed.walletTransactions : [],
@@ -150,7 +150,7 @@ function loadState() {
     hideFlagged: false,
     selectedSlot: 'asap',
     customTime: '',
-    paymentMethod: 'upi',
+    paymentMethod: 'zuelpay',
     upiApp: 'GPay',
     upiId: '',
     walletTransactions: [],
@@ -568,10 +568,6 @@ function isUserAuthenticated() {
 }
 
 function navigate(view) {
-  if (view === 'orders' && !isUserAuthenticated()) {
-    showToast('Please log in to view your orders');
-    view = 'login';
-  }
   state.view = view;
   authError = '';
   authNotFoundId = '';
@@ -608,6 +604,29 @@ function updateCart(dishId, delta) {
   if (trayOpen) renderTray();
 }
 
+const ORDER_DEMO_COMPLETION_MS = 10 * 60 * 1000;
+
+function getOrderCreatedMs(order) {
+  if (!order) return 0;
+  const raw = order.createdAt;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (raw && typeof raw.toMillis === 'function') return raw.toMillis();
+  if (typeof raw === 'string') {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+function isOrderCompleted(order, now = Date.now()) {
+  if (!order) return false;
+  if (order.status === 'Approved & Picked Up' || order.status === 'Completed') {
+    return true;
+  }
+  const createdMs = getOrderCreatedMs(order);
+  return createdMs > 0 && now - createdMs >= ORDER_DEMO_COMPLETION_MS;
+}
+
 function renderHeader() {
   const now = Date.now();
   document.getElementById('header-time').textContent = formatClock(now);
@@ -617,18 +636,14 @@ function renderHeader() {
   const totalCount = Object.values(state.cart).reduce((sum, q) => sum + q, 0);
   document.getElementById('tray-count').textContent = String(totalCount);
 
-  const isLoggedIn = Boolean(state.user && (!isFirebaseConfigured() || isUserAuthenticated()));
   const trayBtn = document.getElementById('tray-toggle-btn');
   if (trayBtn) {
-    trayBtn.classList.toggle('hidden', !isLoggedIn);
-  }
-  if (!isLoggedIn && trayOpen) {
-    closeTray();
+    trayBtn.classList.remove('hidden');
   }
 
   const orderBadge = document.getElementById('nav-order-badge');
   const pendingOrdersCount = isUserAuthenticated()
-    ? state.orders.filter((o) => o.status !== 'Approved & Picked Up').length
+    ? state.orders.filter((o) => !isOrderCompleted(o, now)).length
     : 0;
   if (pendingOrdersCount > 0) {
     orderBadge.textContent = String(pendingOrdersCount);
@@ -662,9 +677,15 @@ function updateNavGlider() {
     glider.style.opacity = '0';
     return;
   }
-  glider.style.width = `${activeBtn.offsetWidth}px`;
-  glider.style.transform = `translateX(${activeBtn.offsetLeft}px)`;
-  glider.style.opacity = '1';
+  const applyPos = () => {
+    glider.style.width = `${activeBtn.offsetWidth}px`;
+    glider.style.transform = `translateX(${activeBtn.offsetLeft}px)`;
+    glider.style.opacity = '1';
+  };
+  applyPos();
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(applyPos);
+  }
 }
 
 function renderWelcomeView() {
@@ -1275,9 +1296,9 @@ function renderSignupView() {
                   <button type="button" id="signup-resend-btn" class="auth-link" ${signupOtpDelivery === 'sending' ? 'disabled' : ''}>${signupOtpDelivery === 'sending' ? 'Sending...' : 'Resend OTP'}</button>
                 </div>
 
-                <div style="display: flex; gap: 10px;">
+                <div class="auth-action-row">
                   <button type="button" id="signup-back-btn" class="btn btn-secondary" ${isAuthSubmitting ? 'disabled' : ''}>Edit Details</button>
-                  <button type="submit" class="btn btn-primary btn-lg" style="flex: 1;" ${isAuthSubmitting ? 'disabled' : ''}>${isAuthSubmitting ? 'Creating Account...' : 'Verify OTP & Activate'}</button>
+                  <button type="submit" class="btn btn-primary btn-lg auth-primary-btn" ${isAuthSubmitting ? 'disabled' : ''}>${isAuthSubmitting ? 'Creating Account...' : 'Verify OTP & Activate'}</button>
                 </div>
               </form>
             `
@@ -1343,9 +1364,9 @@ function renderForgotView() {
                 <span>Open the link in your inbox (or spam folder) within <strong>5 minutes</strong> to set a new password.</span>
               </div>
 
-              <div style="display: flex; gap: 10px; margin-top: 12px;">
+              <div class="auth-action-row">
                 <button type="button" id="forgot-resend-btn" class="btn btn-secondary">Try Another Email</button>
-                <button type="button" class="btn btn-primary btn-lg" style="flex: 1;" data-nav="login">Back to Sign In</button>
+                <button type="button" class="btn btn-primary btn-lg auth-primary-btn" data-nav="login">Back to Sign In</button>
               </div>
             `
         : `
@@ -1361,9 +1382,9 @@ function renderForgotView() {
                 <p style="font-size: 12px; color: var(--ink-muted); margin: 0 0 14px;">
                   Use at least 8 characters with uppercase, lowercase, a number, and a special character.
                 </p>
-                <div style="display: flex; gap: 10px;">
+                <div class="auth-action-row">
                   <button type="button" id="forgot-resend-btn" class="btn btn-secondary" ${isAuthSubmitting ? 'disabled' : ''}>Request New Link</button>
-                  <button type="submit" class="btn btn-primary btn-lg" style="flex: 1;" ${isAuthSubmitting ? 'disabled' : ''}>
+                  <button type="submit" class="btn btn-primary btn-lg auth-primary-btn" ${isAuthSubmitting ? 'disabled' : ''}>
                     ${isAuthSubmitting ? 'Updating Password...' : 'Update Password'}
                   </button>
                 </div>
@@ -1382,6 +1403,29 @@ function renderForgotView() {
 
 function renderOrdersView() {
   const now = Date.now();
+  const isSignedIn = Boolean(state.user && (!isFirebaseConfigured() || isUserAuthenticated()));
+
+  if (!isSignedIn) {
+    return `
+      <div class="menu-header-bar">
+        <div>
+          <p class="eyebrow">ORDER PASS · SHOW AT STALL</p>
+          <h1>My Orders &amp; Pickup QR</h1>
+        </div>
+        <button class="btn btn-primary" data-nav="menu">Browse Menu</button>
+      </div>
+
+      <div class="empty-state">
+        <h3>Sign in to view your orders</h3>
+        <p>Log in with your @vishnu.edu.in campus account to view prepaid orders and show your pickup QR code at the stall.</p>
+        <div class="auth-action-row" style="max-width: 360px; margin: 16px auto 0;">
+          <button type="button" class="btn btn-secondary" data-nav="signup">Sign Up</button>
+          <button type="button" class="btn btn-primary auth-primary-btn" data-nav="login">Sign In</button>
+        </div>
+      </div>
+    `;
+  }
+
   return `
     <div class="menu-header-bar">
       <div>
@@ -1396,15 +1440,16 @@ function renderOrdersView() {
       : `<div class="orders-grid">
             ${state.orders
         .map((order) => {
-          const isApproved = order.status === 'Approved & Picked Up';
+          const isCompleted = isOrderCompleted(order, now);
+          const createdMs = getOrderCreatedMs(order);
           const remainingMs = order.arrivalTimeMs - now;
           const remainingMins = Math.max(0, Math.ceil(remainingMs / 60000));
-          const isReady = !isApproved && order.status === 'Ready for Pickup';
+          const isReady = !isCompleted && order.status === 'Ready for Pickup';
 
           let statusLabel = order.status;
           let statusClass = 'preparing';
-          if (isApproved) {
-            statusLabel = 'Picked Up ✓';
+          if (isCompleted) {
+            statusLabel = 'Completed ✓';
             statusClass = 'approved';
           } else if (order.status === 'Paid') {
             statusLabel = 'Paid ✓';
@@ -1429,7 +1474,7 @@ function renderOrdersView() {
                     <div class="order-timing-grid">
                       <div>
                         <span>Est. Prep Wait</span>
-                        <strong>${isApproved ? 'Completed' : isReady ? 'Ready Now' : remainingMins === 0 ? 'In Kitchen' : `${remainingMins} min`}</strong>
+                        <strong>${isCompleted ? 'Completed' : isReady ? 'Ready Now' : remainingMins === 0 ? 'In Kitchen' : `${remainingMins} min`}</strong>
                       </div>
                       <div>
                         <span>Food Arrival Time</span>
@@ -1448,19 +1493,22 @@ function renderOrdersView() {
                     </ul>
 
                     <div class="payment-meta-line">
-                      Paid via ${order.paymentMethod || 'Online UPI'} · Ref: ${order.transactionId || 'PAY-704120'}
+                      Paid via ${order.paymentMethod || 'ZuelPay'} · Ref: ${order.transactionId || 'PAY-704120'}
                     </div>
 
-                    ${isApproved
+                    ${isCompleted
               ? `
                           <div class="order-qr-bar">
                             <div>
-                              <strong style="font-size: 13px; color: #047857;">Order Handed Over</strong>
+                              <strong style="font-size: 13px; color: #047857;">Order Completed</strong>
                               <div style="font-size: 12px; color: var(--ink-secondary);">
-                                Verified at canteen stall · ${formatClock(order.approvedAt || now)}
+                                ${order.status === 'Approved & Picked Up' || order.status === 'Completed'
+                  ? `Verified at canteen stall · ${formatClock(order.approvedAt || now)}`
+                  : `Completed after 10 min pickup window · ${formatClock((createdMs || now) + ORDER_DEMO_COMPLETION_MS)}`
+                }
                               </div>
                             </div>
-                            <span class="status-pill approved">Picked Up ✓</span>
+                            <span class="status-pill approved">Completed ✓</span>
                           </div>
                         `
               : `
@@ -1590,79 +1638,34 @@ function renderTray() {
   }
 
   const subtotal = items.reduce((sum, item) => sum + item.price * item.qty, 0);
-  const insufficientWallet = state.paymentMethod === 'wallet' && state.user && state.user.balance < subtotal;
+  const isLoggedIn = Boolean(state.user && (!isFirebaseConfigured() || isUserAuthenticated()));
+  const activePayMethod = state.paymentMethod === 'wallet' ? 'wallet' : 'zuelpay';
+  const insufficientWallet = activePayMethod === 'wallet' && isLoggedIn && state.user.balance < subtotal;
 
   let paymentPanelHtml = '';
-  if (state.paymentMethod === 'upi') {
+  if (activePayMethod === 'wallet') {
     paymentPanelHtml = `
       <div class="pay-panel">
-        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-          <span style="font-size: 12px; font-weight: 700;">Select UPI App or Enter UPI ID</span>
-          <span class="status-pill scheduled" style="padding: 2px 8px; font-size: 10px;">ZuelPay UPI</span>
+        <div class="summary-row">
+          <span>Campus Wallet Balance</span>
+          <strong>${isLoggedIn ? formatMoney(state.user.balance) : 'Sign in required'}</strong>
         </div>
-        <div class="upi-selection-row">
-          <div class="upi-apps">
-            ${UPI_PRIMARY_APPS.map(
-      (app) => `
-              <button type="button" class="upi-app-pill ${state.upiApp === app.id ? 'active' : ''}" data-upi-app="${app.id}">
-                <span class="upi-brand-icon">${app.icon}</span>
-                <span>${app.label}</span>
-              </button>
-            `
-    ).join('')}
-          </div>
-          <button
-            id="other-upi-apps-btn"
-            type="button"
-            class="upi-other-glass-btn ${showOtherUpiApps || UPI_OTHER_APPS.includes(state.upiApp) ? 'active' : ''}"
-            aria-expanded="${showOtherUpiApps ? 'true' : 'false'}"
-          >
-            <span>Other Wallets/Apps</span>
-          </button>
-        </div>
-        ${showOtherUpiApps || UPI_OTHER_APPS.includes(state.upiApp)
-        ? `
-              <div class="upi-extra-apps">
-                ${UPI_OTHER_APPS.map(
-          (appName) => `
-                  <button type="button" class="upi-app-pill ${state.upiApp === appName ? 'active' : ''}" data-upi-app="${appName}">
-                    <span>${appName}</span>
-                  </button>
-                `
-        ).join('')}
-              </div>
-            `
+        ${isLoggedIn
+        ? `<button id="drawer-topup-btn" type="button" class="btn btn-secondary btn-sm">Add Money to Wallet</button>`
         : ''
       }
-        <input id="upi-id-input" class="text-input" type="text" value="${state.upiId}" placeholder="yourname@okaxis (optional for QR/Intent)" />
-        <div style="font-size: 11px; color: var(--ink-muted);">
-          Generates a ZuelPay UPI Deep Link &amp; Dynamic Collection QR on checkout.
-        </div>
-      </div>
-    `;
-  } else if (state.paymentMethod === 'card') {
-    paymentPanelHtml = `
-      <div class="pay-panel">
-        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-          <span style="font-size: 12px; font-weight: 700;">Debit / Credit Card (RuPay, Visa, Mastercard)</span>
-          <span class="status-pill scheduled" style="padding: 2px 8px; font-size: 10px;">ZuelPay Portal</span>
-        </div>
-        <div style="font-size: 12px; color: var(--ink-secondary); line-height: 1.45;">
-          Clicking pay opens ZuelPay's secure Card &amp; UPI payment sheet.
-        </div>
       </div>
     `;
   } else {
     paymentPanelHtml = `
       <div class="pay-panel">
-        <div class="summary-row">
-          <span>Campus Wallet Balance</span>
-          <strong>${state.user ? formatMoney(state.user.balance) : 'Sign in required'}</strong>
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+          <span style="font-size: 12px; font-weight: 700;">ZuelPay Payment Gateway</span>
+          <span class="status-pill scheduled" style="padding: 2px 8px; font-size: 10px;">UPI · Card</span>
         </div>
-        ${state.user
-        ? `<button id="drawer-topup-btn" type="button" class="btn btn-secondary btn-sm">Add Money to Wallet</button>`
-        : ''
-      }
+        <div style="font-size: 12px; color: var(--ink-secondary); line-height: 1.45;">
+          Continue to open our ZuelPay checkout gateway to pay securely via UPI QR, UPI ID, or Debit/Credit Card.
+        </div>
       </div>
     `;
   }
@@ -1723,26 +1726,27 @@ function renderTray() {
     </div>
 
     <div class="field-group" style="margin-bottom: 0;">
-      <label>ZuelPay Payment Gateway &amp; Wallet</label>
+      <label>Payment Method</label>
       <div class="payment-methods">
-        <button type="button" class="pay-tab ${state.paymentMethod === 'upi' ? 'active' : ''}" data-pay-method="upi">ZuelPay UPI</button>
-        <button type="button" class="pay-tab ${state.paymentMethod === 'card' ? 'active' : ''}" data-pay-method="card">ZuelPay Card</button>
-        <button type="button" class="pay-tab ${state.paymentMethod === 'wallet' ? 'active' : ''}" data-pay-method="wallet">Wallet</button>
+        <button type="button" class="pay-tab ${activePayMethod === 'zuelpay' ? 'active' : ''}" data-pay-method="zuelpay">ZuelPay</button>
+        <button type="button" class="pay-tab ${activePayMethod === 'wallet' ? 'active' : ''}" data-pay-method="wallet">Wallet</button>
       </div>
     </div>
 
     ${paymentPanelHtml}
 
-    ${state.user
+    ${isLoggedIn
       ? `
           <button id="place-prepaid-order-btn" class="btn btn-primary btn-lg" ${insufficientWallet || isProcessingPayment ? 'disabled' : ''}>
             ${isProcessingPayment
-        ? state.paymentMethod === 'wallet'
+        ? activePayMethod === 'wallet'
           ? 'Processing Campus Wallet...'
-          : 'Initiating ZuelPay Session...'
+          : 'Opening ZuelPay Gateway...'
         : insufficientWallet
-          ? 'Top Up Wallet or Use UPI/Card'
-          : `Pay ${formatMoney(subtotal)} Online & Schedule`
+          ? 'Top Up Wallet or Use ZuelPay'
+          : activePayMethod === 'wallet'
+            ? `Pay ${formatMoney(subtotal)} via Wallet`
+            : `Continue to Pay ${formatMoney(subtotal)}`
       }
           </button>
         `
@@ -1976,7 +1980,7 @@ function closeInfoModal() {
 
 function openQrModal(orderId) {
   const order = state.orders.find((o) => o.id === orderId);
-  if (!order) return;
+  if (!order || isOrderCompleted(order)) return;
   activeQrOrderId = orderId;
 
   const backdrop = document.getElementById('qr-modal-backdrop');
@@ -2024,11 +2028,6 @@ function closeQrModal() {
 }
 
 function openTray() {
-  if (!state.user || (isFirebaseConfigured() && !isUserAuthenticated())) {
-    showToast('Please log in to view your prepaid tray');
-    navigate('login');
-    return;
-  }
   trayOpen = true;
   const backdrop = document.getElementById('tray-backdrop');
   backdrop.classList.add('is-open');
@@ -2646,11 +2645,18 @@ async function confirmZuelPayPayment({ paymentMethodLabel }) {
 
 async function placePrepaidOrder() {
   const items = getCartItems();
-  if (!items.length || !state.user || isProcessingPayment) return;
+  if (!items.length || isProcessingPayment) return;
+  if (!state.user || (isFirebaseConfigured() && !isUserAuthenticated())) {
+    showToast('Please log in to pay and schedule your order.');
+    closeTray();
+    navigate('login');
+    return;
+  }
   const total = items.reduce((sum, i) => sum + i.price * i.qty, 0);
+  const activePayMethod = state.paymentMethod === 'wallet' ? 'wallet' : 'zuelpay';
 
-  if (state.paymentMethod === 'wallet' && state.user.balance < total) {
-    showToast('Insufficient wallet balance. Top up ₹500 or pay via UPI/Card.');
+  if (activePayMethod === 'wallet' && state.user.balance < total) {
+    showToast('Insufficient wallet balance. Add money to Wallet or pay via ZuelPay.');
     return;
   }
 
@@ -2673,7 +2679,7 @@ async function placePrepaidOrder() {
     waitMinutes: estimate.waitMinutes,
     slotLabel: estimate.slotLabel,
     counter,
-    status: state.selectedSlot === 'asap' ? 'Preparing' : 'Scheduled',
+    status: 'Paid',
     approvedAt: null,
     paymentMethod: 'Campus Wallet',
     transactionId: `PAY-${Math.floor(100000 + Math.random() * 899999)}`,
@@ -2681,7 +2687,7 @@ async function placePrepaidOrder() {
     items: items.map((i) => ({ name: i.name, qty: i.qty, price: i.price }))
   };
 
-  if (state.paymentMethod === 'upi' || state.paymentMethod === 'card') {
+  if (activePayMethod === 'zuelpay') {
     let session = null;
     try {
       const response = await fetch(`${API_BASE_URL}/api/zuelpay-initiate`, {
@@ -2692,8 +2698,8 @@ async function placePrepaidOrder() {
           amount: total,
           total,
           currency: 'INR',
-          paymentMethod: state.paymentMethod,
-          upiApp: state.upiApp,
+          paymentMethod: 'upi',
+          upiApp: state.upiApp || 'UPI',
           upiId: state.upiId,
           customer: {
             uid: firebaseUid,
@@ -2729,8 +2735,8 @@ async function placePrepaidOrder() {
         orderId: token,
         amount: total,
         currency: 'INR',
-        paymentMethod: state.paymentMethod,
-        upiApp: state.upiApp,
+        paymentMethod: 'upi',
+        upiApp: state.upiApp || 'UPI',
         purpose: 'order',
         merchantVpa: 'svescanteen@zuelpay',
         upiDeepLink: deepLink,
@@ -3536,6 +3542,12 @@ document.addEventListener('keydown', (e) => {
 // Live clock & order countdown updater
 setInterval(() => {
   renderHeader();
+  if (activeQrOrderId) {
+    const activeOrd = state.orders.find((o) => o.id === activeQrOrderId);
+    if (!activeOrd || isOrderCompleted(activeOrd)) {
+      closeQrModal();
+    }
+  }
   if (state.view === 'orders') {
     renderMain();
   }
@@ -3589,16 +3601,7 @@ if (isFirebaseConfigured() && auth) {
     } else if (state.user && state.user.isFirebaseUser) {
       state.user = null;
       state.walletTransactions = [];
-      if (state.view === 'orders') {
-        state.view = 'login';
-        showToast('Please log in to view your orders');
-      }
       saveState();
-      render();
-    } else if (state.view === 'orders') {
-      state.view = 'login';
-      saveState();
-      showToast('Please log in to view your orders');
       render();
     }
   });

@@ -53,6 +53,7 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100%;
+  overflow-x: clip;
   background-color: var(--bg-base);
   color: var(--ink);
   font-family: var(--font-sans);
@@ -1596,6 +1597,24 @@ h1, h2, h3, h4 {
   color: var(--ink-secondary);
 }
 
+.auth-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  align-items: stretch;
+}
+
+.auth-action-row .btn {
+  min-width: 0;
+  white-space: normal;
+  text-align: center;
+}
+
+.auth-primary-btn {
+  flex: 1 1 180px;
+}
+
 .auth-alert {
   border-radius: var(--radius-sm);
   padding: 10px 12px;
@@ -1853,7 +1872,7 @@ h1, h2, h3, h4 {
 /* Online Payment Method Tabs */
 .payment-methods {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 8px;
 }
 
@@ -2904,20 +2923,24 @@ h1, h2, h3, h4 {
 /* Toast */
 .toast {
   position: fixed;
-  bottom: 24px;
+  bottom: max(18px, env(safe-area-inset-bottom, 18px));
   left: 50%;
+  width: max-content;
+  max-width: min(440px, calc(100vw - 28px));
   transform: translate(-50%, 16px) scale(0.96);
   filter: blur(3px);
-  z-index: 80;
-  background: linear-gradient(135deg, rgba(28, 25, 23, 0.92) 0%, rgba(154, 52, 18, 0.92) 100%);
+  z-index: 300;
+  background: linear-gradient(135deg, rgba(28, 25, 23, 0.94) 0%, rgba(154, 52, 18, 0.94) 100%);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border: 1px solid rgba(255, 255, 255, 0.2);
   color: #fff;
-  padding: 11px 20px;
-  border-radius: var(--radius-pill);
+  padding: 10px 16px;
+  border-radius: 14px;
   font-size: 13px;
   font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
   box-shadow: var(--shadow-lg);
   opacity: 0;
   visibility: hidden;
@@ -2997,6 +3020,10 @@ h1, h2, h3, h4 {
     grid-template-columns: 1fr;
   }
 
+  .login-form-side {
+    order: -1;
+  }
+
   .clock-pill {
     display: none;
   }
@@ -3004,13 +3031,156 @@ h1, h2, h3, h4 {
 
 @media (max-width: 640px) {
   .header-inner {
+    padding: 10px 14px;
+    gap: 10px;
     flex-wrap: wrap;
+  }
+
+  .brand-lockup {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 9px;
+  }
+
+  .college-logo {
+    width: 34px;
+    height: 38px;
+    padding: 3px;
+  }
+
+  .brand-text {
+    min-width: 0;
+  }
+
+  .college-name {
+    font-size: 9px;
+    letter-spacing: 0.08em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .canteen-name {
+    font-size: 14px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .header-actions {
+    flex-shrink: 0;
+    gap: 6px;
+  }
+
+  .header-actions .btn {
+    padding: 7px 11px;
+    font-size: 12px;
   }
 
   .main-nav {
     order: 3;
     width: 100%;
+    justify-content: space-between;
+    padding: 3px;
+  }
+
+  .nav-link {
+    flex: 1 1 0;
     justify-content: center;
+    padding: 7px 8px;
+    font-size: 12px;
+  }
+
+  .main-content {
+    padding: 16px 14px 44px;
+  }
+
+  .login-wrapper {
+    margin: 4px auto 14px;
+    border-radius: 20px;
+  }
+
+  .login-form-side {
+    padding: 22px 16px;
+  }
+
+  .login-form-side h1 {
+    font-size: 21px;
+  }
+
+  .form-sub {
+    margin-bottom: 16px;
+  }
+
+  .login-brand-side {
+    padding: 20px 16px;
+    gap: 14px;
+  }
+
+  .login-brand-side h2 {
+    font-size: 19px;
+  }
+
+  .auth-action-row {
+    flex-direction: column-reverse;
+    gap: 8px;
+  }
+
+  .auth-action-row .btn,
+  .auth-primary-btn {
+    width: 100%;
+    flex: none;
+  }
+
+  .account-card {
+    padding: 20px 16px;
+  }
+
+  .account-top {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .wallet-custom-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .wallet-custom-row .btn {
+    width: 100%;
+  }
+
+  .menu-header-bar {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .order-timing-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .order-qr-bar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .modal-backdrop {
+    padding: 10px;
+    align-items: flex-end;
+  }
+
+  .modal-card {
+    border-radius: 20px;
+    max-height: 92vh;
+  }
+
+  .tray-drawer {
+    width: 100vw;
+    max-width: 100vw;
+    padding: 18px 16px;
   }
 
   .welcome-metrics,
