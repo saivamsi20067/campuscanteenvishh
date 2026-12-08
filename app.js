@@ -179,7 +179,6 @@ let forgotResetToken = '';
 let heroTitleIdx = 0;
 let heroRotatorTimer = null;
 let isAuthSubmitting = false;
-let showLoginPassword = false;
 let isToppingUp = false;
 let walletTopUpAmount = 500;
 let walletTopUpError = '';
@@ -581,9 +580,6 @@ function navigate(view) {
     forgotResetEmail = '';
     forgotResetToken = '';
   }
-  if (view !== 'login') {
-    showLoginPassword = false;
-  }
   shouldAnimateView = true;
   saveState();
   render();
@@ -604,6 +600,7 @@ function updateCart(dishId, delta) {
   if (trayOpen) renderTray();
 }
 
+const ORDER_DEMO_READY_MS = 5 * 60 * 1000;
 const ORDER_DEMO_COMPLETION_MS = 10 * 60 * 1000;
 
 function getOrderCreatedMs(order) {
@@ -618,13 +615,58 @@ function getOrderCreatedMs(order) {
   return 0;
 }
 
-function isOrderCompleted(order, now = Date.now()) {
-  if (!order) return false;
+function getOrderStage(order, now = Date.now()) {
+  if (!order) return 'preparing';
   if (order.status === 'Approved & Picked Up' || order.status === 'Completed') {
-    return true;
+    return 'completed';
   }
   const createdMs = getOrderCreatedMs(order);
-  return createdMs > 0 && now - createdMs >= ORDER_DEMO_COMPLETION_MS;
+  const elapsed = createdMs > 0 ? Math.max(0, now - createdMs) : 0;
+  if (elapsed >= ORDER_DEMO_COMPLETION_MS) {
+    return 'completed';
+  }
+  if (order.status === 'Ready for Pickup' || elapsed >= ORDER_DEMO_READY_MS) {
+    return 'ready';
+  }
+  return 'preparing';
+}
+
+function isOrderCompleted(order, now = Date.now()) {
+  return getOrderStage(order, now) === 'completed';
+}
+
+function renderPasswordField({
+  id,
+  label,
+  placeholder = '••••••••',
+  minlength = '',
+  marginBottom = '14px'
+}) {
+  return `
+    <div class="field-group" style="margin-bottom: ${marginBottom};">
+      <label for="${id}">${label}</label>
+      <div class="password-input-wrap">
+        <input
+          id="${id}"
+          class="text-input"
+          type="password"
+          ${minlength ? `minlength="${minlength}"` : ''}
+          placeholder="${placeholder}"
+          required
+        />
+        <button
+          type="button"
+          class="password-toggle-btn"
+          data-toggle-password="${id}"
+          aria-label="Show password"
+          aria-pressed="false"
+          title="Show password"
+        >
+          ${ICONS.eye}
+        </button>
+      </div>
+    </div>
+  `;
 }
 
 function renderHeader() {
@@ -1143,28 +1185,12 @@ function renderLoginView() {
               required
             />
           </div>
-          <div class="field-group" style="margin-bottom: 8px;">
-            <label for="login-password">Password</label>
-            <div class="password-input-wrap">
-              <input
-                id="login-password"
-                class="text-input"
-                type="${showLoginPassword ? 'text' : 'password'}"
-                placeholder="••••••••"
-                required
-              />
-              <button
-                type="button"
-                id="toggle-login-password-btn"
-                class="password-toggle-btn"
-                aria-label="${showLoginPassword ? 'Hide password' : 'Show password'}"
-                aria-pressed="${showLoginPassword ? 'true' : 'false'}"
-                title="${showLoginPassword ? 'Hide password' : 'Show password'}"
-              >
-                ${showLoginPassword ? ICONS.eyeOff : ICONS.eye}
-              </button>
-            </div>
-          </div>
+          ${renderPasswordField({
+    id: 'login-password',
+    label: 'Password',
+    placeholder: '••••••••',
+    marginBottom: '8px'
+  })}
           <div class="auth-inline-row" style="justify-content: flex-end;">
             <button type="button" class="auth-link" data-nav="forgot">Forgot password?</button>
           </div>
@@ -1253,14 +1279,20 @@ function renderSignupView() {
                 </div>
 
                 <div class="card-grid-2" style="margin-bottom: 8px;">
-                  <div class="field-group" style="margin-bottom: 0;">
-                    <label for="signup-password">Set Password</label>
-                    <input id="signup-password" class="text-input" type="password" minlength="8" placeholder="Min 8 chars, A-z, 0-9, !@#$" required />
-                  </div>
-                  <div class="field-group" style="margin-bottom: 0;">
-                    <label for="signup-confirm">Confirm Password</label>
-                    <input id="signup-confirm" class="text-input" type="password" minlength="8" placeholder="Re-enter password" required />
-                  </div>
+                  ${renderPasswordField({
+    id: 'signup-password',
+    label: 'Set Password',
+    minlength: '8',
+    placeholder: 'Min 8 chars, A-z, 0-9, !@#$',
+    marginBottom: '0'
+  })}
+                  ${renderPasswordField({
+    id: 'signup-confirm',
+    label: 'Confirm Password',
+    minlength: '8',
+    placeholder: 'Re-enter password',
+    marginBottom: '0'
+  })}
                 </div>
                 <p style="font-size: 12px; color: var(--ink-muted); margin: 0 0 14px;">
                   Use at least 8 characters with uppercase, lowercase, a number, and a special character.
@@ -1371,14 +1403,20 @@ function renderForgotView() {
             `
         : `
               <form id="forgot-reset-form">
-                <div class="field-group">
-                  <label for="forgot-new-password">New Password</label>
-                  <input id="forgot-new-password" class="text-input" type="password" minlength="8" placeholder="Min 8 chars, A-z, 0-9, !@#$" required />
-                </div>
-                <div class="field-group" style="margin-bottom: 8px;">
-                  <label for="forgot-confirm-password">Confirm New Password</label>
-                  <input id="forgot-confirm-password" class="text-input" type="password" minlength="8" placeholder="Re-enter new password" required />
-                </div>
+                ${renderPasswordField({
+    id: 'forgot-new-password',
+    label: 'New Password',
+    minlength: '8',
+    placeholder: 'Min 8 chars, A-z, 0-9, !@#$',
+    marginBottom: '14px'
+  })}
+                ${renderPasswordField({
+    id: 'forgot-confirm-password',
+    label: 'Confirm New Password',
+    minlength: '8',
+    placeholder: 'Re-enter new password',
+    marginBottom: '8px'
+  })}
                 <p style="font-size: 12px; color: var(--ink-muted); margin: 0 0 14px;">
                   Use at least 8 characters with uppercase, lowercase, a number, and a special character.
                 </p>
@@ -1440,26 +1478,47 @@ function renderOrdersView() {
       : `<div class="orders-grid">
             ${state.orders
         .map((order) => {
-          const isCompleted = isOrderCompleted(order, now);
-          const createdMs = getOrderCreatedMs(order);
-          const remainingMs = order.arrivalTimeMs - now;
-          const remainingMins = Math.max(0, Math.ceil(remainingMs / 60000));
-          const isReady = !isCompleted && order.status === 'Ready for Pickup';
+          const stage = getOrderStage(order, now);
+          const isCompleted = stage === 'completed';
+          const isReady = stage === 'ready';
+          const createdMs = getOrderCreatedMs(order) || now;
+          const readyAtMs = order.readyAt || (createdMs + ORDER_DEMO_READY_MS);
+          const completedAtMs = order.approvedAt || (createdMs + ORDER_DEMO_COMPLETION_MS);
 
-          let statusLabel = order.status;
-          let statusClass = 'preparing';
+          let statusLabel = 'Paid ✓';
+          let statusClass = 'paid';
           if (isCompleted) {
             statusLabel = 'Completed ✓';
             statusClass = 'approved';
-          } else if (order.status === 'Paid') {
-            statusLabel = 'Paid ✓';
-            statusClass = 'paid';
           } else if (isReady) {
-            statusLabel = 'Ready at Counter';
+            statusLabel = 'Order is Ready';
             statusClass = 'ready';
-          } else if (order.status === 'Scheduled') {
-            statusClass = 'scheduled';
+          } else if (order.status !== 'Paid') {
+            statusLabel = order.status;
           }
+
+          const timelineSteps = [
+            {
+              title: 'Order Confirmed',
+              time: formatClock(createdMs),
+              state: 'done'
+            },
+            {
+              title: 'Being Prepared',
+              time: stage === 'preparing' ? 'In progress' : formatClock(createdMs),
+              state: stage === 'preparing' ? 'active' : 'done'
+            },
+            {
+              title: 'Order Ready',
+              time: isReady || isCompleted ? formatClock(readyAtMs) : 'Up next',
+              state: isCompleted ? 'done' : isReady ? 'active' : 'pending'
+            },
+            {
+              title: 'Picked Up',
+              time: isCompleted ? formatClock(completedAtMs) : 'At stall',
+              state: isCompleted ? 'done' : 'pending'
+            }
+          ];
 
           return `
                   <article class="order-card">
@@ -1473,17 +1532,33 @@ function renderOrdersView() {
 
                     <div class="order-timing-grid">
                       <div>
-                        <span>Est. Prep Wait</span>
-                        <strong>${isCompleted ? 'Completed' : isReady ? 'Ready Now' : remainingMins === 0 ? 'In Kitchen' : `${remainingMins} min`}</strong>
+                        <span>Order Status</span>
+                        <strong>${isCompleted ? 'Completed' : isReady ? 'Ready for Pickup' : 'Being Prepared'}</strong>
                       </div>
                       <div>
-                        <span>Food Arrival Time</span>
-                        <strong>${formatClock(order.arrivalTimeMs)}</strong>
+                        <span>Pickup Counter</span>
+                        <strong>${order.counter}</strong>
                       </div>
                       <div>
                         <span>Paid Online</span>
                         <strong>${formatMoney(order.total)}</strong>
                       </div>
+                    </div>
+
+                    <div class="order-timeline" aria-label="Order tracking timeline">
+                      ${timelineSteps
+              .map(
+                (step) => `
+                          <div class="timeline-step is-${step.state}">
+                            <div class="timeline-dot" aria-hidden="true">${step.state === 'done' ? ICONS.check : ''}</div>
+                            <div class="timeline-copy">
+                              <div class="timeline-title">${step.title}</div>
+                              <div class="timeline-time">${step.time}</div>
+                            </div>
+                          </div>
+                        `
+              )
+              .join('')}
                     </div>
 
                     <ul class="order-items-list">
@@ -1502,26 +1577,24 @@ function renderOrdersView() {
                             <div>
                               <strong style="font-size: 13px; color: #047857;">Order Completed</strong>
                               <div style="font-size: 12px; color: var(--ink-secondary);">
-                                ${order.status === 'Approved & Picked Up' || order.status === 'Completed'
-                  ? `Verified at canteen stall · ${formatClock(order.approvedAt || now)}`
-                  : `Completed after 10 min pickup window · ${formatClock((createdMs || now) + ORDER_DEMO_COMPLETION_MS)}`
-                }
+                                Picked up at ${order.counter} · ${formatClock(completedAtMs)}
                               </div>
                             </div>
                             <span class="status-pill approved">Completed ✓</span>
                           </div>
                         `
-              : `
+              : isReady
+                ? `
                           <div class="order-qr-bar">
                             <div class="mini-qr-box">
                               ${generateQrSvg(`VISHNU:${order.id}:${order.counter}`)}
                             </div>
                             <div style="flex: 1;">
                               <div style="font-size: 13px; font-weight: 700; color: var(--ink);">
-                                Show this QR at the canteen stall
+                                Order is ready! Show this QR at the stall
                               </div>
                               <div style="font-size: 12px; color: var(--ink-secondary); margin-bottom: 8px;">
-                                Present this order QR code to the stall staff at ${order.counter}. Order status is updated by the canteen.
+                                Present this order QR code to the stall staff at ${order.counter} to collect your order.
                               </div>
                               <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                                 <button class="btn btn-primary btn-sm" data-open-qr="${order.id}">
@@ -1529,6 +1602,17 @@ function renderOrdersView() {
                                 </button>
                               </div>
                             </div>
+                          </div>
+                        `
+                : `
+                          <div class="order-qr-bar order-preparing-bar">
+                            <div>
+                              <strong style="font-size: 13px; color: var(--ink);">Order Confirmed · Being Prepared</strong>
+                              <div style="font-size: 12px; color: var(--ink-secondary);">
+                                Your order is being prepared. Your stall pickup QR code will appear here once the order is ready.
+                              </div>
+                            </div>
+                            <span class="status-pill preparing">Preparing</span>
                           </div>
                         `
             }
@@ -1980,7 +2064,7 @@ function closeInfoModal() {
 
 function openQrModal(orderId) {
   const order = state.orders.find((o) => o.id === orderId);
-  if (!order || isOrderCompleted(order)) return;
+  if (!order || getOrderStage(order) !== 'ready') return;
   activeQrOrderId = orderId;
 
   const backdrop = document.getElementById('qr-modal-backdrop');
@@ -2627,8 +2711,7 @@ async function confirmZuelPayPayment({ paymentMethodLabel }) {
     await new Promise((resolve) => setTimeout(resolve, 1200));
     closeZuelPayModal();
     navigate('orders');
-    showToast(`ZuelPay payment confirmed! Order #${paidOrder.id} marked Paid.`);
-    openQrModal(paidOrder.id);
+    showToast(`Order #${paidOrder.id} confirmed! Being prepared now.`);
   } catch (err) {
     console.error('ZuelPay confirmation failed:', err);
     isConfirmingZuelPay = false;
@@ -2774,8 +2857,7 @@ async function placePrepaidOrder() {
   saveState();
   closeTray();
   navigate('orders');
-  showToast(`Campus Wallet payment confirmed! Order #${token} placed.`);
-  openQrModal(orderDraft.id);
+  showToast(`Order #${token} confirmed! Being prepared now.`);
 }
 
 function render() {
@@ -2954,16 +3036,17 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  if (e.target.closest('#toggle-login-password-btn')) {
-    const pwInput = document.getElementById('login-password');
-    const toggleBtn = document.getElementById('toggle-login-password-btn');
-    if (pwInput && toggleBtn) {
-      showLoginPassword = pwInput.type === 'password';
-      pwInput.type = showLoginPassword ? 'text' : 'password';
-      toggleBtn.innerHTML = showLoginPassword ? ICONS.eyeOff : ICONS.eye;
-      toggleBtn.setAttribute('aria-label', showLoginPassword ? 'Hide password' : 'Show password');
-      toggleBtn.setAttribute('aria-pressed', showLoginPassword ? 'true' : 'false');
-      toggleBtn.setAttribute('title', showLoginPassword ? 'Hide password' : 'Show password');
+  const pwToggleBtn = e.target.closest('[data-toggle-password]');
+  if (pwToggleBtn) {
+    const targetId = pwToggleBtn.dataset.togglePassword;
+    const pwInput = targetId ? document.getElementById(targetId) : null;
+    if (pwInput) {
+      const showing = pwInput.type === 'password';
+      pwInput.type = showing ? 'text' : 'password';
+      pwToggleBtn.innerHTML = showing ? ICONS.eyeOff : ICONS.eye;
+      pwToggleBtn.setAttribute('aria-label', showing ? 'Hide password' : 'Show password');
+      pwToggleBtn.setAttribute('aria-pressed', showing ? 'true' : 'false');
+      pwToggleBtn.setAttribute('title', showing ? 'Hide password' : 'Show password');
       pwInput.focus();
     }
     return;
@@ -3544,7 +3627,7 @@ setInterval(() => {
   renderHeader();
   if (activeQrOrderId) {
     const activeOrd = state.orders.find((o) => o.id === activeQrOrderId);
-    if (!activeOrd || isOrderCompleted(activeOrd)) {
+    if (!activeOrd || getOrderStage(activeOrd) !== 'ready') {
       closeQrModal();
     }
   }

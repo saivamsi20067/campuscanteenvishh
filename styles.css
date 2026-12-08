@@ -1823,6 +1823,114 @@ h1, h2, h3, h4 {
   color: var(--ink);
 }
 
+/* Amazon-style Order Tracking Timeline */
+.order-timeline {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid rgba(15, 23, 42, 0.07);
+}
+
+.timeline-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.timeline-step:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 10px;
+  left: 26px;
+  right: -4px;
+  height: 2px;
+  background: rgba(15, 23, 42, 0.12);
+}
+
+.timeline-step.is-done:not(:last-child)::after {
+  background: #10b981;
+}
+
+.timeline-step.is-active:not(:last-child)::after {
+  background: linear-gradient(90deg, #d97706 0%, rgba(15, 23, 42, 0.12) 100%);
+}
+
+.timeline-dot {
+  position: relative;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid rgba(15, 23, 42, 0.18);
+  background: #ffffff;
+  color: #ffffff;
+}
+
+.timeline-dot svg {
+  width: 12px;
+  height: 12px;
+}
+
+.timeline-step.is-done .timeline-dot {
+  background: #10b981;
+  border-color: #10b981;
+}
+
+.timeline-step.is-active .timeline-dot {
+  background: #fffbeb;
+  border-color: #d97706;
+  box-shadow: 0 0 0 4px rgba(217, 119, 6, 0.18);
+}
+
+.timeline-step.is-active .timeline-dot::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d97706;
+}
+
+.timeline-copy {
+  min-width: 0;
+}
+
+.timeline-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.timeline-step.is-pending .timeline-title {
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.timeline-time {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  margin-top: 1px;
+}
+
+.timeline-step.is-done .timeline-time {
+  color: #047857;
+  font-weight: 600;
+}
+
+.timeline-step.is-active .timeline-time {
+  color: #b45309;
+  font-weight: 600;
+}
+
 .order-items-list {
   margin: 0;
   padding: 0;
@@ -3165,6 +3273,33 @@ h1, h2, h3, h4 {
   .order-qr-bar {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .order-timeline {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .timeline-step {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .timeline-step:not(:last-child)::after {
+    top: 24px;
+    left: 10px;
+    right: auto;
+    width: 2px;
+    height: calc(100% + 10px);
+  }
+
+  .timeline-copy {
+    flex: 1;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
   }
 
   .modal-backdrop {
