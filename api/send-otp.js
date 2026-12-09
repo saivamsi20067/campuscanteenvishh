@@ -120,7 +120,9 @@ async function verifyTimedDoc(docRef, expectedEmail, expiredMessage) {
     return { ok: false, error: 'Link or code not found. Please request a new one.' };
   }
   const record = snap.data() || {};
-  if (expectedEmail && String(record.email || '').trim().toLowerCase() !== expectedEmail) {
+  const normalizedExpected = String(expectedEmail || '').trim().toLowerCase();
+  const normalizedRecord = String(record.email || snap.id || '').trim().toLowerCase();
+  if (normalizedExpected && normalizedRecord !== normalizedExpected) {
     return { ok: false, error: 'This link does not match the provided campus email.' };
   }
   const expiresAtMs = record.expiresAt?.toMillis
@@ -361,6 +363,7 @@ module.exports = async (req, res) => {
     const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
 
     await otpDocRef.set({
+      email: cleanEmail,
       otp: otpCode,
       createdAt: FieldValue.serverTimestamp(),
       expiresAt: new Date(Date.now() + 5 * 60 * 1000)

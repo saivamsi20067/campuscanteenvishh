@@ -375,6 +375,7 @@ async function initiateWalletTopUpCheckout(rawAmount) {
 }
 
 async function dispatchSignupOtpEmail({ email, name, campusId }) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
   signupOtpDelivery = 'sending';
   authError = '';
   if (state.view === 'signup' && signupStep === 2) {
@@ -387,7 +388,7 @@ async function dispatchSignupOtpEmail({ email, name, campusId }) {
     res = await fetch(`${API_BASE_URL}/api/send-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, name, campusId })
+      body: JSON.stringify({ email: cleanEmail, name, campusId })
     });
     data = await res.json().catch(() => ({}));
   } catch (err) {
@@ -3397,7 +3398,10 @@ document.addEventListener('submit', async (e) => {
       return;
     }
 
-    const pendingUser = { ...signupPending };
+    const pendingUser = {
+      ...signupPending,
+      email: String(signupPending.email || '').trim().toLowerCase()
+    };
     isAuthSubmitting = true;
     isSyncingAuthSignup = true;
     authError = '';
