@@ -81,26 +81,6 @@ const UPI_PRIMARY_APPS = [
 
 const UPI_OTHER_APPS = ['BHIM', 'Amazon Pay', 'CRED Pay'];
 
-const DEFAULT_ORDERS = [
-  {
-    id: 'CR-408',
-    createdAt: Date.now() - 4 * 60 * 1000,
-    arrivalTimeMs: Date.now() + 2 * 60 * 1000,
-    waitMinutes: 7,
-    slotLabel: 'ASAP (Live Kitchen Queue)',
-    counter: 'Counter A · Lake View',
-    status: 'Preparing',
-    approvedAt: null,
-    paymentMethod: 'UPI · GPay',
-    transactionId: 'PAY-849201',
-    total: 110,
-    items: [
-      { name: 'Crispy Masala Dosa', qty: 1, price: 75 },
-      { name: 'Kumbakonam Filter Coffee', qty: 1, price: 35 }
-    ]
-  }
-];
-
 const HERO_TITLES = [
   'Fresh and Hot Food',
   'Healthy Fruit Juices',
@@ -108,6 +88,41 @@ const HERO_TITLES = [
   'Tasty Biryani',
   'Snack Craves'
 ];
+
+function getAccountStorageKey(uid) {
+  return `${STORAGE_KEY}_acct_${uid}`;
+}
+
+function loadAccountScopedState(uid) {
+  const emptyScoped = {
+    orders: [],
+    paymentMethod: 'zuelpay',
+    upiApp: 'GPay',
+    upiId: '',
+    walletTransactions: [],
+    cart: null
+  };
+  if (!uid) return emptyScoped;
+  try {
+    const raw = localStorage.getItem(getAccountStorageKey(uid));
+    if (!raw) return emptyScoped;
+    const parsed = JSON.parse(raw);
+    return {
+      orders: Array.isArray(parsed.orders)
+        ? parsed.orders.filter((o) => o && o.uid === uid)
+        : [],
+      paymentMethod: parsed.paymentMethod === 'wallet' ? 'wallet' : 'zuelpay',
+      upiApp: parsed.upiApp || 'GPay',
+      upiId: typeof parsed.upiId === 'string' ? parsed.upiId : '',
+      walletTransactions: Array.isArray(parsed.walletTransactions)
+        ? parsed.walletTransactions.filter((t) => t && (!t.uid || t.uid === uid))
+        : [],
+      cart: parsed.cart && typeof parsed.cart === 'object' ? parsed.cart : null
+    };
+  } catch {
+    return emptyScoped;
+  }
+}
 
 function loadState() {
   try {
@@ -118,21 +133,22 @@ function loadState() {
         parsed.user && (!isFirebaseConfigured() || parsed.user.isFirebaseUser)
           ? parsed.user
           : null;
+      const scoped = savedUser && savedUser.uid ? loadAccountScopedState(savedUser.uid) : null;
       return {
         view: parsed.view || 'welcome',
         user: savedUser,
-        cart: parsed.cart || {},
-        orders: Array.isArray(parsed.orders) ? parsed.orders : DEFAULT_ORDERS,
+        cart: (scoped && scoped.cart) || parsed.cart || {},
+        orders: scoped ? scoped.orders : [],
         category: 'All',
         search: '',
         avoidAllergens: parsed.avoidAllergens || [],
         hideFlagged: Boolean(parsed.hideFlagged),
         selectedSlot: parsed.selectedSlot || 'asap',
         customTime: parsed.customTime || '',
-        paymentMethod: parsed.paymentMethod === 'wallet' ? 'wallet' : 'zuelpay',
-        upiApp: parsed.upiApp || 'GPay',
-        upiId: parsed.upiId || '',
-        walletTransactions: Array.isArray(parsed.walletTransactions) ? parsed.walletTransactions : [],
+        paymentMethod: scoped ? scoped.paymentMethod : 'zuelpay',
+        upiApp: scoped ? scoped.upiApp : 'GPay',
+        upiId: scoped ? scoped.upiId : '',
+        walletTransactions: scoped ? scoped.walletTransactions : [],
         queueBufferMinutes: 2
       };
     }
@@ -143,7 +159,7 @@ function loadState() {
     view: 'welcome',
     user: null,
     cart: {},
-    orders: DEFAULT_ORDERS,
+    orders: [],
     category: 'All',
     search: '',
     avoidAllergens: [],
@@ -239,14 +255,71 @@ function formatFirebaseError(err, fallback) {
   return messages[code] || (err && err.message) || fallback;
 }
 
+function getActiveUserUid() {
+  if (isFirebaseConfigured()) {
+    return (auth && auth.currentUser && auth.currentUser.uid) || '';
+  }
+  return (state.user && state.user.uid) || '';
+}
+
+function getActiveUserOrders() {
+  const uid = getActiveUserUid();
+  if (!uid) return [];
+  return (Array.isArray(state.orders) ? state.orders : []).filter((o) => o && o.uid === uid);
+}
+
+function resetUserScopedSession({ preserveCart = false } = {}) {
+  if (unsubscribeOrders) {
+    unsubscribeOrders();
+    unsubscribeOrders = null;
+  }
+  state.orders = [];
+  state.walletTransactions = [];
+  state.paymentMethod = 'zuelpay';
+  state.upiApp = 'GPay';
+  state.upiId = '';
+  if (!preserveCart) {
+    state.cart = {};
+  }
+  zuelpayVpaStatus = null;
+  zuelpayCardError = '';
+  zuelpaySuccessInfo = null;
+  zuelpayModalStage = 'checkout';
+  walletTopUpAmount = 500;
+  walletTopUpError = '';
+  if (activeQrOrderId) closeQrModal();
+  if (activeZuelPayCheckout) closeZuelPayModal();
+}
+
 async function syncUserProfileFromFirestore(firebaseUser) {
   if (!firebaseUser || !db) return null;
-  const userRef = doc(db, 'users', firebaseUser.uid);
+  const targetUid = firebaseUser.uid;
+  const prevUid = state.user && state.user.uid ? state.user.uid : '';
+
+  if (prevUid !== targetUid) {
+    resetUserScopedSession({ preserveCart: !prevUid });
+    const scoped = loadAccountScopedState(targetUid);
+    state.orders = scoped.orders;
+    state.walletTransactions = scoped.walletTransactions;
+    state.paymentMethod = scoped.paymentMethod;
+    state.upiApp = scoped.upiApp;
+    state.upiId = scoped.upiId;
+    if (scoped.cart && (!state.cart || Object.keys(state.cart).length === 0)) {
+      state.cart = scoped.cart;
+    }
+  } else {
+    state.orders = (Array.isArray(state.orders) ? state.orders : []).filter(
+      (o) => o && o.uid === targetUid
+    );
+  }
+
+  const userRef = doc(db, 'users', targetUid);
   const snap = await getDoc(userRef);
+  if (getActiveUserUid() && getActiveUserUid() !== targetUid) return null;
   if (snap.exists()) {
     const data = snap.data();
     state.user = {
-      uid: firebaseUser.uid,
+      uid: targetUid,
       name: data.name || firebaseUser.displayName || 'Campus User',
       role: data.role || 'Student',
       campusId: data.campusId || 'CAMPUS',
@@ -256,7 +329,7 @@ async function syncUserProfileFromFirestore(firebaseUser) {
     };
   } else {
     state.user = {
-      uid: firebaseUser.uid,
+      uid: targetUid,
       name: firebaseUser.displayName || 'Campus User',
       role: 'Student',
       campusId: 'CAMPUS',
@@ -267,8 +340,8 @@ async function syncUserProfileFromFirestore(firebaseUser) {
   }
   saveState();
   render();
-  subscribeToUserOrders(firebaseUser.uid);
-  syncWalletHistory(firebaseUser.uid);
+  subscribeToUserOrders(targetUid);
+  syncWalletHistory(targetUid);
   return state.user;
 }
 
@@ -281,8 +354,11 @@ async function syncWalletHistory(uid) {
       body: JSON.stringify({ action: 'wallet-history', uid })
     });
     const data = await res.json().catch(() => ({}));
+    if (getActiveUserUid() !== uid) return;
     if (res.ok && data.ok && Array.isArray(data.transactions)) {
-      state.walletTransactions = data.transactions;
+      state.walletTransactions = data.transactions.filter(
+        (t) => t && (!t.uid || t.uid === uid)
+      );
       saveState();
       if (state.view === 'login' && state.user) renderMain();
     }
@@ -307,10 +383,15 @@ function subscribeToUserOrders(uid) {
   unsubscribeOrders = onSnapshot(
     ordersQuery,
     (snapshot) => {
-      if (snapshot.empty) return;
-      const remoteOrders = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (getActiveUserUid() !== uid) return;
+      const remoteOrders = snapshot.empty
+        ? []
+        : snapshot.docs
+            .map((d) => ({ id: d.id, ...d.data() }))
+            .filter((o) => !o.uid || o.uid === uid)
+            .map((o) => ({ ...o, uid: o.uid || uid }));
       const remoteIds = new Set(remoteOrders.map((o) => o.id));
-      const localOnly = state.orders.filter((o) => !remoteIds.has(o.id) && o.uid !== uid);
+      const localOnly = state.orders.filter((o) => o && o.uid === uid && !remoteIds.has(o.id));
       state.orders = [...remoteOrders, ...localOnly];
       saveState();
       renderHeader();
@@ -423,23 +504,37 @@ async function dispatchSignupOtpEmail({ email, name, campusId }) {
 
 function saveState() {
   try {
+    const uid = state.user && state.user.uid ? state.user.uid : '';
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
         view: state.view,
         user: state.user,
-        cart: state.cart,
-        orders: state.orders,
+        cart: uid ? {} : state.cart,
         avoidAllergens: state.avoidAllergens,
         hideFlagged: state.hideFlagged,
         selectedSlot: state.selectedSlot,
-        customTime: state.customTime,
-        paymentMethod: state.paymentMethod,
-        upiApp: state.upiApp,
-        upiId: state.upiId,
-        walletTransactions: state.walletTransactions
+        customTime: state.customTime
       })
     );
+    if (uid) {
+      localStorage.setItem(
+        getAccountStorageKey(uid),
+        JSON.stringify({
+          cart: state.cart,
+          orders: (Array.isArray(state.orders) ? state.orders : []).filter(
+            (o) => o && o.uid === uid
+          ),
+          paymentMethod: state.paymentMethod,
+          upiApp: state.upiApp,
+          upiId: state.upiId,
+          walletTransactions: (Array.isArray(state.walletTransactions)
+            ? state.walletTransactions
+            : []
+          ).filter((t) => t && (!t.uid || t.uid === uid))
+        })
+      );
+    }
   } catch {
     // Ignore storage quota issues
   }
@@ -686,7 +781,7 @@ function renderHeader() {
 
   const orderBadge = document.getElementById('nav-order-badge');
   const pendingOrdersCount = isUserAuthenticated()
-    ? state.orders.filter((o) => !isOrderCompleted(o, now)).length
+    ? getActiveUserOrders().filter((o) => !isOrderCompleted(o, now)).length
     : 0;
   if (pendingOrdersCount > 0) {
     orderBadge.textContent = String(pendingOrdersCount);
@@ -1061,7 +1156,9 @@ function renderAuthBrandSide(headline, description) {
 function renderLoginView() {
   if (state.user) {
     const quickAmounts = [100, 250, 500, 1000];
-    const recentTxns = Array.isArray(state.walletTransactions) ? state.walletTransactions.slice(0, 5) : [];
+    const recentTxns = (Array.isArray(state.walletTransactions) ? state.walletTransactions : [])
+      .filter((t) => t && (!t.uid || t.uid === state.user.uid))
+      .slice(0, 5);
     return `
       <div class="account-card">
         <div class="account-top">
@@ -1465,6 +1562,8 @@ function renderOrdersView() {
     `;
   }
 
+  const userOrders = getActiveUserOrders();
+
   return `
     <div class="menu-header-bar">
       <div>
@@ -1474,10 +1573,10 @@ function renderOrdersView() {
       <button class="btn btn-primary" data-nav="menu">+ New Prepaid Order</button>
     </div>
 
-    ${state.orders.length === 0
+    ${userOrders.length === 0
       ? `<div class="empty-state"><h3>No active prepaid orders</h3><p>Schedule a dish from the menu to pay online and track food arrival here.</p></div>`
       : `<div class="orders-grid">
-            ${state.orders
+            ${userOrders
         .map((order) => {
           const stage = getOrderStage(order, now);
           const isCompleted = stage === 'completed';
@@ -2064,7 +2163,7 @@ function closeInfoModal() {
 }
 
 function openQrModal(orderId) {
-  const order = state.orders.find((o) => o.id === orderId);
+  const order = getActiveUserOrders().find((o) => o.id === orderId);
   if (!order || getOrderStage(order) !== 'ready') return;
   activeQrOrderId = orderId;
 
@@ -2701,7 +2800,11 @@ async function confirmZuelPayPayment({ paymentMethodLabel }) {
       }
     }
 
-    state.orders = [paidOrder, ...state.orders.filter((o) => o.id !== paidOrder.id)];
+    const activeUid = paidOrder.uid || getActiveUserUid();
+    state.orders = [
+      paidOrder,
+      ...state.orders.filter((o) => o && o.uid === activeUid && o.id !== paidOrder.id)
+    ];
     state.cart = {};
     saveState();
 
@@ -2852,7 +2955,11 @@ async function placePrepaidOrder() {
     }
   }
 
-  state.orders = [orderDraft, ...state.orders.filter((o) => o.id !== orderDraft.id)];
+  const activeUid = orderDraft.uid || getActiveUserUid();
+  state.orders = [
+    orderDraft,
+    ...state.orders.filter((o) => o && o.uid === activeUid && o.id !== orderDraft.id)
+  ];
   state.cart = {};
   isProcessingPayment = false;
   saveState();
@@ -3212,12 +3319,8 @@ document.addEventListener('click', (e) => {
     if (isFirebaseConfigured() && auth && auth.currentUser) {
       signOut(auth).catch((err) => console.error('Firebase signOut error:', err));
     }
-    if (unsubscribeOrders) {
-      unsubscribeOrders();
-      unsubscribeOrders = null;
-    }
     state.user = null;
-    state.walletTransactions = [];
+    resetUserScopedSession({ preserveCart: false });
     if (trayOpen) closeTray();
     saveState();
     render();
@@ -3441,6 +3544,8 @@ document.addEventListener('submit', async (e) => {
       };
       await setDoc(doc(db, 'users', credential.user.uid), userProfile);
 
+      const prevUid = state.user && state.user.uid ? state.user.uid : '';
+      resetUserScopedSession({ preserveCart: !prevUid });
       state.user = {
         uid: credential.user.uid,
         name: pendingUser.name,
@@ -3456,6 +3561,8 @@ document.addEventListener('submit', async (e) => {
       signupPending = null;
       signupOtpDelivery = '';
       saveState();
+      subscribeToUserOrders(credential.user.uid);
+      syncWalletHistory(credential.user.uid);
       showToast(`Verified! Account activated for ${pendingUser.campusId}.`);
       navigate('menu');
     } catch (err) {
@@ -3630,7 +3737,7 @@ document.addEventListener('keydown', (e) => {
 setInterval(() => {
   renderHeader();
   if (activeQrOrderId) {
-    const activeOrd = state.orders.find((o) => o.id === activeQrOrderId);
+    const activeOrd = getActiveUserOrders().find((o) => o.id === activeQrOrderId);
     if (!activeOrd || getOrderStage(activeOrd) !== 'ready') {
       closeQrModal();
     }
@@ -3685,9 +3792,14 @@ if (isFirebaseConfigured() && auth) {
       } catch (err) {
         console.error('Failed to sync Firestore user profile:', err);
       }
-    } else if (state.user && state.user.isFirebaseUser) {
+    } else if (
+      state.user ||
+      state.orders.length > 0 ||
+      state.walletTransactions.length > 0 ||
+      state.upiId
+    ) {
       state.user = null;
-      state.walletTransactions = [];
+      resetUserScopedSession({ preserveCart: false });
       saveState();
       render();
     }
