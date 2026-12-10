@@ -198,6 +198,9 @@ let isProcessingPayment = false;
 let shouldAnimateView = true;
 let authError = '';
 let authNotFoundId = '';
+let loginEmailDraft = '';
+let forgotEmailDraft = '';
+let signupDraft = { campusId: '', name: '', email: '' };
 let signupRole = 'Student';
 let signupPrefillId = '';
 let signupStep = 1;
@@ -785,6 +788,8 @@ function navigate(view) {
   state.view = view;
   authError = '';
   authNotFoundId = '';
+  isAuthSubmitting = false;
+  isClaimingLoginSession = false;
   if (view !== 'signup') {
     signupStep = 1;
     signupPending = null;
@@ -1415,6 +1420,7 @@ function renderLoginView() {
               pattern="[a-zA-Z0-9._%+-]+@vishnu\.edu\.in"
               title="Use your @vishnu.edu.in campus email address"
               placeholder="name@vishnu.edu.in"
+              value="${String(loginEmailDraft || '').replace(/"/g, '&quot;')}"
               required
             />
           </div>
@@ -1446,9 +1452,9 @@ function renderLoginView() {
 }
 
 function renderSignupView() {
-  const defaultId = (signupPending && signupPending.campusId) || signupPrefillId;
-  const defaultName = (signupPending && signupPending.name) || '';
-  const defaultEmail = (signupPending && signupPending.email) || '';
+  const defaultId = (signupPending && signupPending.campusId) || signupDraft.campusId || signupPrefillId;
+  const defaultName = (signupPending && signupPending.name) || signupDraft.name || '';
+  const defaultEmail = (signupPending && signupPending.email) || signupDraft.email || '';
 
   return `
     <section class="login-wrapper">
@@ -1531,7 +1537,9 @@ function renderSignupView() {
                   Use at least 8 characters with uppercase, lowercase, a number, and a special character.
                 </p>
 
-                <button type="submit" class="btn btn-primary btn-lg" style="width: 100%;">Send Verification OTP</button>
+                <button type="submit" class="btn btn-primary btn-lg" style="width: 100%;" ${isAuthSubmitting ? 'disabled' : ''}>
+                  ${isAuthSubmitting ? 'Sending OTP...' : 'Send Verification OTP'}
+                </button>
               </form>
             `
       : `
@@ -1612,6 +1620,7 @@ function renderForgotView() {
                     pattern="[a-zA-Z0-9._%+-]+@vishnu\.edu\.in"
                     title="Use your @vishnu.edu.in campus email address"
                     placeholder="name@vishnu.edu.in"
+                    value="${String(forgotEmailDraft || '').replace(/"/g, '&quot;')}"
                     required
                   />
                 </div>
@@ -3089,6 +3098,24 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('input', (e) => {
+  if (e.target.closest('#login-form, #signup-form, #signup-otp-form, #forgot-request-form, #forgot-reset-form')) {
+    if (e.target.id === 'login-email') {
+      loginEmailDraft = e.target.value;
+    } else if (e.target.id === 'forgot-identifier') {
+      forgotEmailDraft = e.target.value;
+    } else if (e.target.id === 'signup-college-id') {
+      signupDraft.campusId = e.target.value;
+    } else if (e.target.id === 'signup-name') {
+      signupDraft.name = e.target.value;
+    } else if (e.target.id === 'signup-email') {
+      signupDraft.email = e.target.value;
+    }
+    if (authError || authNotFoundId) {
+      authError = '';
+      authNotFoundId = '';
+      document.querySelectorAll('.login-form-side .auth-alert.error').forEach((el) => el.remove());
+    }
+  }
   if (e.target.id === 'menu-search-input') {
     const val = e.target.value;
     const cursor = e.target.selectionStart;
@@ -3136,130 +3163,147 @@ document.addEventListener('submit', async (e) => {
   if (e.target.id === 'login-form') {
     e.preventDefault();
     if (isAuthSubmitting) return;
-    const email = document.getElementById('login-email').value.trim().toLowerCase();
-    const password = document.getElementById('login-password').value;
-
-    if (!isValidCampusEmail(email)) {
-      authError = 'Only @vishnu.edu.in campus email addresses are allowed to sign in.';
-      renderMain();
-      return;
-    }
-
-    if (!isFirebaseConfigured() || !auth) {
-      authError = 'Firebase Authentication is not configured.';
-      renderMain();
-      return;
-    }
-
     isAuthSubmitting = true;
     isClaimingLoginSession = true;
     authError = '';
     authNotFoundId = '';
-    renderMain();
+
     try {
+      const emailEl = document.getElementById('login-email');
+      const passwordEl = document.getElementById('login-password');
+      const email = String(emailEl ? emailEl.value : '').trim().toLowerCase();
+      const password = String(passwordEl ? passwordEl.value : '');
+      loginEmailDraft = emailEl ? emailEl.value : email;
+
+      if (!isValidCampusEmail(email)) {
+        authError = 'Only @vishnu.edu.in campus email addresses are allowed to sign in.';
+        return;
+      }
+
+      if (!isFirebaseConfigured() || !auth) {
+        authError = 'Firebase Authentication is not configured.';
+        return;
+      }
+
+      renderMain();
       const credential = await signInWithEmailAndPassword(auth, email, password);
       await claimSingleDeviceSession(credential.user.uid).catch((sessionErr) => {
         console.warn('Could not claim single-device session:', sessionErr);
       });
       await syncUserProfileFromFirestore(credential.user);
       if (state.user) {
+        loginEmailDraft = '';
         showToast(`Signed in as ${state.user.name}`);
         navigate('menu');
       }
     } catch (err) {
       authError = formatFirebaseError(err, 'Unable to sign in.');
-      renderMain();
     } finally {
       isAuthSubmitting = false;
       isClaimingLoginSession = false;
+      if (state.view === 'login' && !state.user) {
+        renderMain();
+      }
     }
   } else if (e.target.id === 'signup-form') {
     e.preventDefault();
-    const collegeId = document.getElementById('signup-college-id').value.trim().toUpperCase();
-    const fullName = document.getElementById('signup-name').value.trim();
-    const email = document.getElementById('signup-email').value.trim().toLowerCase();
-    const password = document.getElementById('signup-password').value;
-    const confirm = document.getElementById('signup-confirm').value;
-
-    if (!/^[A-Za-z0-9-]{2,32}$/.test(collegeId)) {
-      authError = 'College ID must be 2–32 characters using only letters, numbers, or hyphens.';
-      renderMain();
-      return;
-    }
-
-    if (!isValidCampusEmail(email)) {
-      authError = 'Sign-up is restricted to @vishnu.edu.in campus email addresses.';
-      renderMain();
-      return;
-    }
-
-    const passwordError = validateStrongPassword(password);
-    if (passwordError) {
-      authError = passwordError;
-      renderMain();
-      return;
-    }
-
-    if (password !== confirm) {
-      authError = 'Passwords do not match. Please re-enter.';
-      renderMain();
-      return;
-    }
-
+    if (isAuthSubmitting) return;
+    isAuthSubmitting = true;
     authError = '';
-    signupPending = {
-      campusId: collegeId,
-      name: fullName,
-      role: signupRole,
-      email,
-      password,
-      balance: 0
-    };
-    signupStep = 2;
-    dispatchSignupOtpEmail({
-      email,
-      name: fullName,
-      campusId: collegeId
-    });
+    try {
+      const collegeIdEl = document.getElementById('signup-college-id');
+      const fullNameEl = document.getElementById('signup-name');
+      const emailEl = document.getElementById('signup-email');
+      const collegeId = String(collegeIdEl ? collegeIdEl.value : '').trim().toUpperCase();
+      const fullName = String(fullNameEl ? fullNameEl.value : '').trim();
+      const email = String(emailEl ? emailEl.value : '').trim().toLowerCase();
+      const password = String(document.getElementById('signup-password')?.value || '');
+      const confirm = String(document.getElementById('signup-confirm')?.value || '');
+
+      signupDraft = {
+        campusId: collegeIdEl ? collegeIdEl.value : collegeId,
+        name: fullNameEl ? fullNameEl.value : fullName,
+        email: emailEl ? emailEl.value : email
+      };
+
+      if (!/^[A-Za-z0-9-]{2,32}$/.test(collegeId)) {
+        authError = 'College ID must be 2–32 characters using only letters, numbers, or hyphens.';
+        return;
+      }
+
+      if (!isValidCampusEmail(email)) {
+        authError = 'Sign-up is restricted to @vishnu.edu.in campus email addresses.';
+        return;
+      }
+
+      const passwordError = validateStrongPassword(password);
+      if (passwordError) {
+        authError = passwordError;
+        return;
+      }
+
+      if (password !== confirm) {
+        authError = 'Passwords do not match. Please re-enter.';
+        return;
+      }
+
+      signupPending = {
+        campusId: collegeId,
+        name: fullName,
+        role: signupRole,
+        email,
+        password,
+        balance: 0
+      };
+      signupStep = 2;
+      renderMain();
+      await dispatchSignupOtpEmail({
+        email,
+        name: fullName,
+        campusId: collegeId
+      });
+    } catch (err) {
+      authError = formatFirebaseError(err, 'Unable to start sign-up verification.');
+    } finally {
+      isAuthSubmitting = false;
+      if (state.view === 'signup') renderMain();
+    }
   } else if (e.target.id === 'signup-otp-form') {
     e.preventDefault();
     if (isAuthSubmitting) return;
-    if (!signupPending) {
-      signupStep = 1;
-      renderMain();
-      return;
-    }
-
-    const otp = document.getElementById('signup-otp-input').value.trim();
-    if (!/^\d{6}$/.test(otp)) {
-      authError = 'Please enter the 6-digit OTP sent to your verification email.';
-      renderMain();
-      return;
-    }
-
-    if (!isValidCampusEmail(signupPending.email)) {
-      authError = 'Sign-up is restricted to @vishnu.edu.in campus email addresses.';
-      signupStep = 1;
-      renderMain();
-      return;
-    }
-
-    if (!isFirebaseConfigured() || !auth || !db) {
-      authError = 'Firebase Authentication and Firestore must be configured to activate accounts.';
-      renderMain();
-      return;
-    }
-
-    const pendingUser = {
-      ...signupPending,
-      email: String(signupPending.email || '').trim().toLowerCase()
-    };
     isAuthSubmitting = true;
     isSyncingAuthSignup = true;
     authError = '';
-    renderMain();
 
     try {
+      if (!signupPending) {
+        signupStep = 1;
+        return;
+      }
+
+      const otp = String(document.getElementById('signup-otp-input')?.value || '').trim();
+      if (!/^\d{6}$/.test(otp)) {
+        authError = 'Please enter the 6-digit OTP sent to your verification email.';
+        return;
+      }
+
+      if (!isValidCampusEmail(signupPending.email)) {
+        authError = 'Sign-up is restricted to @vishnu.edu.in campus email addresses.';
+        signupStep = 1;
+        return;
+      }
+
+      if (!isFirebaseConfigured() || !auth || !db) {
+        authError = 'Firebase Authentication and Firestore must be configured to activate accounts.';
+        return;
+      }
+
+      const pendingUser = {
+        ...signupPending,
+        email: String(signupPending.email || '').trim().toLowerCase()
+      };
+      renderMain();
+
       const verifyRes = await fetch(`${API_BASE_URL}/api/send-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3272,9 +3316,6 @@ document.addEventListener('submit', async (e) => {
       const verifyData = await verifyRes.json().catch(() => ({}));
       if (!verifyRes.ok || verifyData.success !== true) {
         authError = verifyData.error || 'Invalid or expired 6-digit OTP. Please check your verification email.';
-        isAuthSubmitting = false;
-        isSyncingAuthSignup = false;
-        renderMain();
         return;
       }
 
@@ -3306,6 +3347,7 @@ document.addEventListener('submit', async (e) => {
       };
       authError = '';
       signupPrefillId = '';
+      signupDraft = { campusId: '', name: '', email: '' };
       signupStep = 1;
       signupPending = null;
       signupOtpDelivery = '';
@@ -3321,34 +3363,33 @@ document.addEventListener('submit', async (e) => {
     } catch (err) {
       console.error('Firebase signup failed:', err);
       authError = formatFirebaseError(err, 'Unable to create Firebase account.');
-      isAuthSubmitting = false;
-      isSyncingAuthSignup = false;
-      renderMain();
     } finally {
       isAuthSubmitting = false;
       isSyncingAuthSignup = false;
+      if (state.view === 'signup' && !state.user) renderMain();
     }
   } else if (e.target.id === 'forgot-request-form') {
     e.preventDefault();
     if (isAuthSubmitting) return;
-    const targetEmail = document.getElementById('forgot-identifier').value.trim().toLowerCase();
-
-    if (!isValidCampusEmail(targetEmail)) {
-      authError = 'Password recovery is restricted to @vishnu.edu.in campus email addresses.';
-      renderMain();
-      return;
-    }
-
-    if (!isFirebaseConfigured() || !auth) {
-      authError = 'Firebase Authentication is not configured.';
-      renderMain();
-      return;
-    }
-
     isAuthSubmitting = true;
     authError = '';
-    renderMain();
+
     try {
+      const targetEmailEl = document.getElementById('forgot-identifier');
+      const targetEmail = String(targetEmailEl ? targetEmailEl.value : '').trim().toLowerCase();
+      forgotEmailDraft = targetEmailEl ? targetEmailEl.value : targetEmail;
+
+      if (!isValidCampusEmail(targetEmail)) {
+        authError = 'Password recovery is restricted to @vishnu.edu.in campus email addresses.';
+        return;
+      }
+
+      if (!isFirebaseConfigured() || !auth) {
+        authError = 'Firebase Authentication is not configured.';
+        return;
+      }
+
+      renderMain();
       const res = await fetch(`${API_BASE_URL}/api/send-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3364,6 +3405,7 @@ document.addEventListener('submit', async (e) => {
         return;
       }
       forgotResetEmail = targetEmail;
+      forgotEmailDraft = '';
       forgotStep = 2;
       showToast(`Reset link sent to ${targetEmail} — check your inbox & spam folder (5 min expiry)`);
     } catch (err) {
@@ -3373,31 +3415,30 @@ document.addEventListener('submit', async (e) => {
         : 'Unable to send password reset email.';
     } finally {
       isAuthSubmitting = false;
-      renderMain();
+      if (state.view === 'forgot') renderMain();
     }
   } else if (e.target.id === 'forgot-reset-form') {
     e.preventDefault();
     if (isAuthSubmitting) return;
-    const newPassword = document.getElementById('forgot-new-password').value;
-    const confirmPassword = document.getElementById('forgot-confirm-password').value;
-
-    const pwError = validateStrongPassword(newPassword);
-    if (pwError) {
-      authError = pwError;
-      renderMain();
-      return;
-    }
-
-    if (newPassword !== confirmPassword) {
-      authError = 'Passwords do not match. Please re-enter.';
-      renderMain();
-      return;
-    }
-
     isAuthSubmitting = true;
     authError = '';
-    renderMain();
+
     try {
+      const newPassword = String(document.getElementById('forgot-new-password')?.value || '');
+      const confirmPassword = String(document.getElementById('forgot-confirm-password')?.value || '');
+
+      const pwError = validateStrongPassword(newPassword);
+      if (pwError) {
+        authError = pwError;
+        return;
+      }
+
+      if (newPassword !== confirmPassword) {
+        authError = 'Passwords do not match. Please re-enter.';
+        return;
+      }
+
+      renderMain();
       const res = await fetch(`${API_BASE_URL}/api/send-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
