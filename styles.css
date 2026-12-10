@@ -1046,6 +1046,74 @@ h1, h2, h3, h4 {
   font-weight: 600;
 }
 
+.diet-filter-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.diet-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--glass-border);
+  background: var(--surface);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  color: var(--ink-secondary);
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: all 0.28s ease;
+}
+
+.diet-filter-btn:hover {
+  background: var(--surface-strong);
+  color: var(--ink);
+  transform: translateY(-1px);
+}
+
+.diet-filter-btn.active {
+  background: var(--ink);
+  color: #ffffff;
+  border-color: var(--ink);
+}
+
+.diet-filter-btn[data-diet-filter="veg"] {
+  border-color: rgba(22, 163, 74, 0.35);
+}
+
+.diet-filter-btn[data-diet-filter="veg"].active {
+  background: linear-gradient(135deg, #16a34a 0%, #15803d 100%);
+  border-color: #15803d;
+  color: #ffffff;
+  box-shadow: 0 6px 16px rgba(22, 163, 74, 0.25);
+}
+
+.diet-filter-btn[data-diet-filter="non-veg"] {
+  border-color: rgba(220, 38, 38, 0.35);
+}
+
+.diet-filter-btn[data-diet-filter="non-veg"].active {
+  background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+  border-color: #b91c1c;
+  color: #ffffff;
+  box-shadow: 0 6px 16px rgba(220, 38, 38, 0.25);
+}
+
+.diet-mark-svg {
+  width: 15px;
+  height: 15px;
+  display: inline-block;
+  flex-shrink: 0;
+  background: #ffffff;
+  border-radius: 3px;
+}
+
 .search-box {
   position: relative;
   min-width: 260px;
@@ -1221,14 +1289,17 @@ h1, h2, h3, h4 {
 }
 
 .diet-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 11px;
   font-weight: 600;
   padding: 4px 10px;
   border-radius: var(--radius-pill);
-  background: rgba(255, 255, 255, 0.7);
+  background: rgba(255, 255, 255, 0.82);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.9);
   color: var(--ink);
   box-shadow: var(--shadow-sm);
 }
@@ -2288,13 +2359,63 @@ h1, h2, h3, h4 {
 }
 
 .glass-spinner-ring {
-  width: 58px;
-  height: 58px;
+  width: 68px;
+  height: 68px;
   border-radius: 50%;
-  border: 3px solid rgba(234, 88, 12, 0.16);
-  border-top-color: var(--brand-rose);
-  border-right-color: var(--brand-aqua);
-  animation: glassSpin 0.9s linear infinite;
+  border: 4px solid rgba(217, 119, 6, 0.2);
+  border-top-color: #d97706;
+  border-right-color: var(--brand-rose);
+  animation: glassSpin 0.85s linear infinite;
+}
+
+.glass-confirmed-circle {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 14px 32px rgba(16, 185, 129, 0.4);
+  animation: circleMorphPop 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.glass-confirmed-circle::after {
+  content: "";
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(16, 185, 129, 0.45);
+  animation: confirmedPulseRing 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.glass-confirmed-circle svg {
+  width: 34px;
+  height: 34px;
+}
+
+.glass-confirmed-check-path {
+  stroke-dasharray: 48;
+  stroke-dashoffset: 48;
+  animation: drawCheckStroke 0.42s 0.12s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.glass-processing-badge.is-confirmed {
+  background: rgba(209, 250, 229, 0.95);
+  color: #047857;
+}
+
+.glass-processing-overlay.is-transitioning-out {
+  opacity: 0;
+  transition: opacity 0.32s ease;
+}
+
+.glass-processing-overlay.is-transitioning-out .glass-processing-card {
+  transform: translateY(-16px) scale(0.95);
+  opacity: 0;
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease;
 }
 
 .glass-processing-badge {
@@ -2311,9 +2432,65 @@ h1, h2, h3, h4 {
   text-transform: uppercase;
 }
 
+.order-card.is-just-confirmed {
+  animation: orderCardArrive 0.72s cubic-bezier(0.22, 1, 0.36, 1), confirmedOrderGlow 2.4s ease forwards;
+}
+
 @keyframes glassSpin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@keyframes circleMorphPop {
+  0% {
+    transform: scale(0.55) rotate(-25deg);
+    opacity: 0.4;
+  }
+  70% {
+    transform: scale(1.08) rotate(0deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+}
+
+@keyframes confirmedPulseRing {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.26);
+    opacity: 0;
+  }
+}
+
+@keyframes drawCheckStroke {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes orderCardArrive {
+  0% {
+    opacity: 0;
+    transform: translateY(20px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes confirmedOrderGlow {
+  0% {
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.45), 0 18px 40px rgba(16, 185, 129, 0.18);
+  }
+  100% {
+    box-shadow: var(--shadow-sm);
   }
 }
 

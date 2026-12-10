@@ -58,8 +58,20 @@ const ICONS = {
   eye: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`,
   eyeOff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
   lock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
-  check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`
+  check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
+  vegLogo: `<svg class="diet-mark-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="3.5" fill="#ffffff" stroke="#15803d" stroke-width="2.2"/><circle cx="12" cy="12" r="5" fill="#15803d"/></svg>`,
+  nonVegLogo: `<svg class="diet-mark-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="3.5" fill="#ffffff" stroke="#dc2626" stroke-width="2.2"/><polygon points="12,6.5 17.5,16.5 6.5,16.5" fill="#dc2626"/></svg>`
 };
+
+function isNonVegDish(dish) {
+  if (!dish) return false;
+  if (dish.foodType === 'non-veg') return true;
+  return Array.isArray(dish.dietary) && dish.dietary.some((d) => /non[-\s]?veg/i.test(d));
+}
+
+function getDishDietLogo(dish) {
+  return isNonVegDish(dish) ? ICONS.nonVegLogo : ICONS.vegLogo;
+}
 
 const UPI_PRIMARY_APPS = [
   {
@@ -140,6 +152,7 @@ function loadState() {
         cart: (scoped && scoped.cart) || parsed.cart || {},
         orders: scoped ? scoped.orders : [],
         category: 'All',
+        dietFilter: ['veg', 'non-veg'].includes(parsed.dietFilter) ? parsed.dietFilter : 'all',
         search: '',
         avoidAllergens: parsed.avoidAllergens || [],
         hideFlagged: Boolean(parsed.hideFlagged),
@@ -161,6 +174,7 @@ function loadState() {
     cart: {},
     orders: [],
     category: 'All',
+    dietFilter: 'all',
     search: '',
     avoidAllergens: [],
     hideFlagged: false,
@@ -202,6 +216,11 @@ let isSyncingAuthSignup = false;
 let isVerifyingRazorpay = false;
 let showOtherUpiApps = false;
 let unsubscribeOrders = null;
+let unsubscribeUserSession = null;
+let isClaimingLoginSession = false;
+let isHandlingRemoteLogout = false;
+let activeLocalSessionToken = '';
+let newlyConfirmedOrderId = '';
 
 function isMobileDevice() {
   return (
@@ -243,10 +262,126 @@ function getActiveUserOrders() {
   return (Array.isArray(state.orders) ? state.orders : []).filter((o) => o && o.uid === uid);
 }
 
+function getSessionStorageKey(uid) {
+  return `${STORAGE_KEY}_session_${uid}`;
+}
+
+function getStoredSessionToken(uid) {
+  if (!uid) return '';
+  try {
+    return String(localStorage.getItem(getSessionStorageKey(uid)) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function setStoredSessionToken(uid, token) {
+  if (!uid || !token) return;
+  activeLocalSessionToken = token;
+  try {
+    localStorage.setItem(getSessionStorageKey(uid), token);
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function clearStoredSessionToken(uid) {
+  activeLocalSessionToken = '';
+  if (!uid) return;
+  try {
+    localStorage.removeItem(getSessionStorageKey(uid));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function createRandomSessionToken() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function getDeviceLabel() {
+  const ua = String(navigator.userAgent || '');
+  if (/iPhone|iPad|iPod/i.test(ua)) return 'iOS Browser';
+  if (/Android/i.test(ua)) return 'Android Browser';
+  if (/Mac/i.test(ua)) return 'macOS Browser';
+  if (/Windows/i.test(ua)) return 'Windows Browser';
+  return 'Web Browser';
+}
+
+async function claimSingleDeviceSession(uid) {
+  if (!isFirebaseConfigured() || !db || !uid) return '';
+  const newSessionId = createRandomSessionToken();
+  setStoredSessionToken(uid, newSessionId);
+  await setDoc(doc(db, 'user_sessions', uid), {
+    uid,
+    sessionId: newSessionId,
+    deviceLabel: getDeviceLabel().slice(0, 120),
+    updatedAt: serverTimestamp()
+  });
+  return newSessionId;
+}
+
+async function handleForcedRemoteSignOut(otherDeviceLabel) {
+  if (isHandlingRemoteLogout) return;
+  isHandlingRemoteLogout = true;
+  try {
+    const currentUid = getActiveUserUid() || (state.user && state.user.uid) || '';
+    clearStoredSessionToken(currentUid);
+    state.user = null;
+    resetUserScopedSession({ preserveCart: false });
+    if (trayOpen) closeTray();
+    saveState();
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
+      await signOut(auth).catch((err) => console.warn('Remote signOut warning:', err));
+    }
+    const reasonSuffix = otherDeviceLabel ? ` (${otherDeviceLabel})` : '';
+    authError = `You were automatically signed out because your account was signed in on another device${reasonSuffix}. Only one active device session is allowed.`;
+    state.view = 'login';
+    render();
+    showToast('Signed out: account logged in on another device');
+  } finally {
+    isHandlingRemoteLogout = false;
+  }
+}
+
+function subscribeToUserSession(uid) {
+  if (!isFirebaseConfigured() || !db || !uid) return;
+  if (unsubscribeUserSession) {
+    unsubscribeUserSession();
+    unsubscribeUserSession = null;
+  }
+
+  const sessionRef = doc(db, 'user_sessions', uid);
+  unsubscribeUserSession = onSnapshot(
+    sessionRef,
+    (snapshot) => {
+      if (isClaimingLoginSession || isSyncingAuthSignup || isHandlingRemoteLogout) return;
+      if (getActiveUserUid() !== uid) return;
+      if (!snapshot.exists()) return;
+      const data = snapshot.data() || {};
+      const remoteSessionId = String(data.sessionId || '').trim();
+      const localSessionId = activeLocalSessionToken || getStoredSessionToken(uid);
+      if (remoteSessionId && (!localSessionId || remoteSessionId !== localSessionId)) {
+        handleForcedRemoteSignOut(data.deviceLabel || '');
+      }
+    },
+    (err) => {
+      console.warn('Session listener warning:', err && err.message ? err.message : err);
+    }
+  );
+}
+
 function resetUserScopedSession({ preserveCart = false } = {}) {
   if (unsubscribeOrders) {
     unsubscribeOrders();
     unsubscribeOrders = null;
+  }
+  if (unsubscribeUserSession) {
+    unsubscribeUserSession();
+    unsubscribeUserSession = null;
   }
   state.orders = [];
   state.walletTransactions = [];
@@ -285,6 +420,28 @@ async function syncUserProfileFromFirestore(firebaseUser) {
     );
   }
 
+  if (isFirebaseConfigured() && db && !isClaimingLoginSession) {
+    const localToken = activeLocalSessionToken || getStoredSessionToken(targetUid);
+    try {
+      const sessionSnap = await getDoc(doc(db, 'user_sessions', targetUid));
+      if (sessionSnap.exists()) {
+        const sData = sessionSnap.data() || {};
+        const remoteToken = String(sData.sessionId || '').trim();
+        if (remoteToken && (!localToken || remoteToken !== localToken)) {
+          await handleForcedRemoteSignOut(sData.deviceLabel || '');
+          return null;
+        }
+        if (remoteToken) {
+          activeLocalSessionToken = remoteToken;
+        }
+      } else {
+        await claimSingleDeviceSession(targetUid);
+      }
+    } catch (sessionErr) {
+      console.warn('Single-device session check warning:', sessionErr);
+    }
+  }
+
   const userRef = doc(db, 'users', targetUid);
   const snap = await getDoc(userRef);
   if (getActiveUserUid() && getActiveUserUid() !== targetUid) return null;
@@ -312,6 +469,7 @@ async function syncUserProfileFromFirestore(firebaseUser) {
   }
   saveState();
   render();
+  subscribeToUserSession(targetUid);
   subscribeToUserOrders(targetUid);
   syncWalletHistory(targetUid);
   return state.user;
@@ -459,7 +617,7 @@ async function dispatchSignupOtpEmail({ email, name, campusId }) {
   if (state.view === 'signup' && signupStep === 2) {
     renderMain();
   }
-  showToast(data.message || `6-digit OTP emailed to ${email}`);
+  showToast(`6-digit OTP emailed to ${cleanEmail} — check your inbox & spam folder`);
 }
 
 function saveState() {
@@ -471,6 +629,7 @@ function saveState() {
         view: state.view,
         user: state.user,
         cart: uid ? {} : state.cart,
+        dietFilter: state.dietFilter,
         avoidAllergens: state.avoidAllergens,
         hideFlagged: state.hideFlagged,
         selectedSlot: state.selectedSlot,
@@ -934,6 +1093,8 @@ function renderMenuView() {
 
   const filtered = DISHES.filter((dish) => {
     if (state.category !== 'All' && dish.category !== state.category) return false;
+    if (state.dietFilter === 'veg' && isNonVegDish(dish)) return false;
+    if (state.dietFilter === 'non-veg' && !isNonVegDish(dish)) return false;
     if (
       query &&
       !dish.name.toLowerCase().includes(query) &&
@@ -994,6 +1155,20 @@ function renderMenuView() {
       )
       .join('')}
         </div>
+
+        <div class="diet-filter-pills" role="group" aria-label="Filter by Veg or Non-Veg">
+          <button type="button" class="diet-filter-btn ${state.dietFilter === 'all' ? 'active' : ''}" data-diet-filter="all">
+            <span>All</span>
+          </button>
+          <button type="button" class="diet-filter-btn ${state.dietFilter === 'veg' ? 'active' : ''}" data-diet-filter="veg">
+            ${ICONS.vegLogo}
+            <span>Veg</span>
+          </button>
+          <button type="button" class="diet-filter-btn ${state.dietFilter === 'non-veg' ? 'active' : ''}" data-diet-filter="non-veg">
+            ${ICONS.nonVegLogo}
+            <span>Non-Veg</span>
+          </button>
+        </div>
       </div>
 
       <div class="allergen-bar">
@@ -1030,7 +1205,7 @@ function renderMenuView() {
                         <img src="${dish.image}" alt="${dish.name}" loading="lazy" />
                         <div class="dish-media-overlay"></div>
                         <div class="dish-media-top">
-                          <span class="diet-badge">${dish.dietary[0]}</span>
+                          <span class="diet-badge">${getDishDietLogo(dish)}<span>${dish.dietary[0]}</span></span>
                           <span class="price-tag">${formatMoney(dish.price)}</span>
                         </div>
                       </div>
@@ -1370,7 +1545,7 @@ function renderSignupView() {
           : `Verification OTP emailed to <strong>${signupPending.email}</strong> (ID: <strong>${signupPending.campusId}</strong>)`
         }
                       </span>
-                      <span>Check your inbox for the 6-digit verification code.</span>
+                      <span>Check your inbox and spam folder for the 6-digit verification code.</span>
                     </div>
                   `
       }
@@ -1416,9 +1591,9 @@ function renderForgotView() {
         <h1>Forgot Password</h1>
         <p class="form-sub">
           ${forgotStep === 1
-      ? 'Enter your registered @vishnu.edu.in email to receive a password reset link (expires in 5 minutes).'
+      ? 'Enter your registered @vishnu.edu.in email to receive a password reset link (expires in 5 minutes; check your inbox and spam folder).'
       : forgotStep === 2
-        ? 'A Campus Canteen password reset link has been sent to your registered email address.'
+        ? 'A Campus Canteen reset email has been sent to your registered email address. Check your inbox and spam folder.'
         : `Set a strong new Campus Canteen password for <strong>${forgotResetEmail}</strong>.`
     }
         </p>
@@ -1581,7 +1756,7 @@ function renderOrdersView() {
           ];
 
           return `
-                  <article class="order-card">
+                  <article class="order-card ${newlyConfirmedOrderId === order.id ? 'is-just-confirmed' : ''}">
                     <div class="order-card-head">
                       <div>
                         <div class="order-code">Token #${order.id}</div>
@@ -1913,7 +2088,7 @@ function openDishModal(dishId) {
   content.innerHTML = `
     <div class="modal-hero" style="background: ${dish.gradient}">
       <div style="display: flex; justify-content: space-between; align-items: flex-start;">
-        <span class="dish-category-tag">${dish.category} · ${dish.dietary.join(' · ')}</span>
+        <span class="dish-category-tag" style="display: inline-flex; align-items: center; gap: 6px;">${getDishDietLogo(dish)}<span>${dish.category} · ${dish.dietary.join(' · ')}</span></span>
         <button id="close-dish-modal-btn" class="icon-btn" aria-label="Close dish details">✕</button>
       </div>
       <h2 id="modal-dish-title" style="font-size: 23px; margin: 6px 0 4px;">${dish.name}</h2>
@@ -2186,13 +2361,17 @@ function closeTray() {
   backdrop.setAttribute('aria-hidden', 'true');
 }
 
-function showRazorpayProcessingOverlay(title, subtitle) {
+function showRazorpayProcessingOverlay(
+  title = 'Waiting for payment confirmation...',
+  subtitle = 'Confirming payment status with the gateway'
+) {
   const overlay = document.getElementById('wallet-processing-overlay');
   const content = document.getElementById('wallet-processing-content');
   if (!overlay || !content) return;
+  overlay.classList.remove('is-transitioning-out');
   content.innerHTML = `
     <div class="glass-spinner-ring" aria-hidden="true"></div>
-    <div class="glass-processing-badge">${ICONS.lock}<span>Razorpay Verified</span></div>
+    <div class="glass-processing-badge">${ICONS.lock}<span>Waiting for Confirmation</span></div>
     <h3 style="margin: 0; font-size: 19px;">${title}</h3>
     <p style="margin: 0; font-size: 13px; color: var(--ink-secondary);">${subtitle}</p>
   `;
@@ -2200,10 +2379,57 @@ function showRazorpayProcessingOverlay(title, subtitle) {
   overlay.setAttribute('aria-hidden', 'false');
 }
 
+async function showPaymentConfirmedAndTransition({
+  title = 'Payment Confirmed!',
+  subtitle = '',
+  navigateToOrders = false,
+  newOrderId = ''
+}) {
+  const overlay = document.getElementById('wallet-processing-overlay');
+  const content = document.getElementById('wallet-processing-content');
+  if (overlay && content) {
+    overlay.classList.remove('is-transitioning-out');
+    content.innerHTML = `
+      <div class="glass-confirmed-circle" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+          <path class="glass-confirmed-check-path" d="M20 6 9 17 4 12" />
+        </svg>
+      </div>
+      <div class="glass-processing-badge is-confirmed">
+        ${ICONS.check}<span>Payment Confirmed</span>
+      </div>
+      <h3 style="margin: 0; font-size: 20px; color: #065f46;">${title}</h3>
+      <p style="margin: 0; font-size: 13px; color: var(--ink-secondary);">${subtitle}</p>
+    `;
+    overlay.classList.add('is-open');
+    overlay.setAttribute('aria-hidden', 'false');
+
+    await new Promise((resolve) => setTimeout(resolve, 1350));
+
+    overlay.classList.add('is-transitioning-out');
+    if (navigateToOrders) {
+      newlyConfirmedOrderId = newOrderId || '';
+      navigate('orders');
+      setTimeout(() => {
+        newlyConfirmedOrderId = '';
+      }, 2500);
+    } else {
+      render();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    hideRazorpayProcessingOverlay();
+  } else if (navigateToOrders) {
+    newlyConfirmedOrderId = newOrderId || '';
+    navigate('orders');
+  } else {
+    render();
+  }
+}
+
 function hideRazorpayProcessingOverlay() {
   const overlay = document.getElementById('wallet-processing-overlay');
   if (!overlay) return;
-  overlay.classList.remove('is-open');
+  overlay.classList.remove('is-open', 'is-transitioning-out');
   overlay.setAttribute('aria-hidden', 'true');
 }
 
@@ -2300,11 +2526,12 @@ async function launchRazorpayCheckout({
     handler: async (response) => {
       if (isVerifyingRazorpay) return;
       isVerifyingRazorpay = true;
+      const startedAt = Date.now();
       showRazorpayProcessingOverlay(
-        'Verifying Payment...',
+        'Waiting for payment confirmation...',
         isWalletTopUp
-          ? 'Confirming Razorpay signature & crediting Campus Wallet in Firestore'
-          : `Confirming Razorpay signature & saving Order #${orderDraft.id} in Firestore`
+          ? `Verifying Razorpay recharge (${formatMoney(amount)}) for Campus Wallet`
+          : `Verifying payment for Order #${orderDraft.id}`
       );
 
       try {
@@ -2325,6 +2552,11 @@ async function launchRazorpayCheckout({
         const verifyData = await verifyRes.json().catch(() => ({}));
         if (!verifyRes.ok || !verifyData.ok || !verifyData.verified) {
           throw new Error(verifyData.error || 'Razorpay payment verification failed.');
+        }
+
+        const elapsed = Date.now() - startedAt;
+        if (elapsed < 650) {
+          await new Promise((resolve) => setTimeout(resolve, 650 - elapsed));
         }
 
         if (isWalletTopUp) {
@@ -2354,8 +2586,11 @@ async function launchRazorpayCheckout({
             ];
           }
           saveState();
-          hideRazorpayProcessingOverlay();
-          render();
+          await showPaymentConfirmedAndTransition({
+            title: 'Payment Confirmed!',
+            subtitle: `${formatMoney(amount)} added to Campus Wallet! New Balance: ${formatMoney(updatedBalance)}`,
+            navigateToOrders: false
+          });
           showToast(
             `${formatMoney(amount)} added to Campus Wallet! (${verifyData.paymentId})`
           );
@@ -2376,8 +2611,12 @@ async function launchRazorpayCheckout({
         ];
         state.cart = {};
         saveState();
-        hideRazorpayProcessingOverlay();
-        navigate('orders');
+        await showPaymentConfirmedAndTransition({
+          title: 'Payment Confirmed!',
+          subtitle: `Order #${paidOrder.id} · ${paidOrder.transactionId} · Taking you to Orders...`,
+          navigateToOrders: true,
+          newOrderId: paidOrder.id
+        });
         showToast(
           `Order #${paidOrder.id} confirmed! Payment ID: ${paidOrder.transactionId}`
         );
@@ -2478,6 +2717,12 @@ async function placePrepaidOrder() {
   }
 
   // Campus Wallet payment
+  const walletPayStart = Date.now();
+  closeTray();
+  showRazorpayProcessingOverlay(
+    'Waiting for payment confirmation...',
+    `Confirming Campus Wallet payment for Order #${token}`
+  );
   state.user.balance = Math.max(0, state.user.balance - total);
 
   if (isFirebaseConfigured() && db && auth && auth.currentUser) {
@@ -2493,6 +2738,11 @@ async function placePrepaidOrder() {
     }
   }
 
+  const walletElapsed = Date.now() - walletPayStart;
+  if (walletElapsed < 650) {
+    await new Promise((resolve) => setTimeout(resolve, 650 - walletElapsed));
+  }
+
   const activeUid = orderDraft.uid || getActiveUserUid();
   state.orders = [
     orderDraft,
@@ -2501,8 +2751,12 @@ async function placePrepaidOrder() {
   state.cart = {};
   isProcessingPayment = false;
   saveState();
-  closeTray();
-  navigate('orders');
+  await showPaymentConfirmedAndTransition({
+    title: 'Payment Confirmed!',
+    subtitle: `Order #${token} paid via Campus Wallet · Taking you to Orders...`,
+    navigateToOrders: true,
+    newOrderId: token
+  });
   showToast(`Order #${token} confirmed! Being prepared now.`);
 }
 
@@ -2565,6 +2819,14 @@ document.addEventListener('click', (e) => {
   const categoryBtn = e.target.closest('[data-category]');
   if (categoryBtn) {
     state.category = categoryBtn.dataset.category;
+    renderMain();
+    return;
+  }
+
+  const dietFilterBtn = e.target.closest('[data-diet-filter]');
+  if (dietFilterBtn) {
+    state.dietFilter = dietFilterBtn.dataset.dietFilter || 'all';
+    saveState();
     renderMain();
     return;
   }
@@ -2812,6 +3074,8 @@ document.addEventListener('click', (e) => {
   }
 
   if (e.target.id === 'logout-btn') {
+    const signingOutUid = getActiveUserUid() || (state.user && state.user.uid) || '';
+    clearStoredSessionToken(signingOutUid);
     if (isFirebaseConfigured() && auth && auth.currentUser) {
       signOut(auth).catch((err) => console.error('Firebase signOut error:', err));
     }
@@ -2888,19 +3152,26 @@ document.addEventListener('submit', async (e) => {
     }
 
     isAuthSubmitting = true;
+    isClaimingLoginSession = true;
     authError = '';
     authNotFoundId = '';
     renderMain();
     try {
       const credential = await signInWithEmailAndPassword(auth, email, password);
+      await claimSingleDeviceSession(credential.user.uid).catch((sessionErr) => {
+        console.warn('Could not claim single-device session:', sessionErr);
+      });
       await syncUserProfileFromFirestore(credential.user);
-      showToast(`Signed in as ${state.user.name}`);
-      navigate('menu');
+      if (state.user) {
+        showToast(`Signed in as ${state.user.name}`);
+        navigate('menu');
+      }
     } catch (err) {
       authError = formatFirebaseError(err, 'Unable to sign in.');
       renderMain();
     } finally {
       isAuthSubmitting = false;
+      isClaimingLoginSession = false;
     }
   } else if (e.target.id === 'signup-form') {
     e.preventDefault();
@@ -3039,6 +3310,10 @@ document.addEventListener('submit', async (e) => {
       signupPending = null;
       signupOtpDelivery = '';
       saveState();
+      await claimSingleDeviceSession(credential.user.uid).catch((sessionErr) => {
+        console.warn('Could not claim signup device session:', sessionErr);
+      });
+      subscribeToUserSession(credential.user.uid);
       subscribeToUserOrders(credential.user.uid);
       syncWalletHistory(credential.user.uid);
       showToast(`Verified! Account activated for ${pendingUser.campusId}.`);
@@ -3090,7 +3365,7 @@ document.addEventListener('submit', async (e) => {
       }
       forgotResetEmail = targetEmail;
       forgotStep = 2;
-      showToast(`Campus Canteen reset link sent to ${targetEmail} (5 min expiry)`);
+      showToast(`Reset link sent to ${targetEmail} — check your inbox & spam folder (5 min expiry)`);
     } catch (err) {
       console.error('Campus Canteen password reset request failed:', err);
       authError = err?.message
@@ -3221,7 +3496,7 @@ if (document.fonts && document.fonts.ready) {
 
 if (isFirebaseConfigured() && auth) {
   onAuthStateChanged(auth, async (firebaseUser) => {
-    if (isSyncingAuthSignup) return;
+    if (isSyncingAuthSignup || isClaimingLoginSession) return;
     if (firebaseUser) {
       try {
         await syncUserProfileFromFirestore(firebaseUser);
@@ -3234,6 +3509,8 @@ if (isFirebaseConfigured() && auth) {
       state.walletTransactions.length > 0 ||
       state.upiId
     ) {
+      const prevUid = state.user && state.user.uid ? state.user.uid : '';
+      clearStoredSessionToken(prevUid);
       state.user = null;
       resetUserScopedSession({ preserveCart: false });
       saveState();

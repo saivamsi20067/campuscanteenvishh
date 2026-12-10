@@ -59,6 +59,14 @@ service cloud.firestore {
     //   - total: number (required, immutable, > 0 and <= 100000)
     //   - items: list<map> (required, immutable, 1..50 items; each item has name, qty, price)
     //
+    // Collection: user_sessions
+    // Document ID: {userId} (must match request.auth.uid)
+    // Fields:
+    //   - uid: string (required, 1..128 chars, must equal userId)
+    //   - sessionId: string (required, 8..128 chars)
+    //   - deviceLabel: string (optional, <= 120 chars)
+    //   - updatedAt: timestamp (required, recent timestamp on write)
+    //
     // ===============================================================
 
     // ===============================================================
@@ -278,6 +286,17 @@ service cloud.firestore {
         isValidTimestampOrEpochMs(request.resource.data.approvedAt);
     }
 
+    function isValidUserSession(data, userId) {
+      let allowedFields = ['uid', 'sessionId', 'deviceLabel', 'updatedAt'];
+      let requiredFields = ['uid', 'sessionId', 'updatedAt'];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(requiredFields) &&
+        data.uid is string && data.uid == userId && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.sessionId is string && data.sessionId.size() >= 8 && data.sessionId.size() <= 128 &&
+        (!('deviceLabel' in data) || (data.deviceLabel is string && data.deviceLabel.size() <= 120)) &&
+        isRecent(data.updatedAt);
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -350,6 +369,15 @@ service cloud.firestore {
           (isDocOwner() && isValidUserQrPickupTransition())
         );
       allow delete: if false;
+    }
+
+    // Active single-device user session tracking:
+    // Strictly isolated per owner to enforce single-device sign-in without exposing
+    // session metadata to other users.
+    match /user_sessions/{userId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidUserSession(request.resource.data, userId);
+      allow delete: if isOwner(userId);
     }
 
     // Default deny for all other paths and subcollections

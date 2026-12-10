@@ -262,7 +262,7 @@ module.exports = async (req, res) => {
 
       return res.status(200).json({
         success: true,
-        message: 'Campus Canteen password reset link sent (expires in 5 minutes).'
+        message: 'Campus Canteen password reset link sent (expires in 5 minutes). Check your inbox and spam folder.'
       });
     }
 
@@ -386,7 +386,7 @@ module.exports = async (req, res) => {
     };
 
     await smtp.transporter.sendMail(mailOptions);
-    return res.status(200).json({ success: true, message: 'OTP sent successfully' });
+    return res.status(200).json({ success: true, message: 'OTP sent successfully. Check your inbox and spam folder.' });
   } catch (error) {
     console.error('Serverless execution failure:', error);
     return res.status(500).json({ error: 'Internal server error', details: error.message });

@@ -10,6 +10,7 @@ export const DISHES = [
     description: 'Golden fermented rice-lentil crepe stuffed with spiced potato masala, served with coconut chutney & hot sambar.',
     ingredients: ['Parboiled Rice', 'Urad Dal', 'Potato Masala', 'Fresh Coconut', 'Toor Dal Sambar', 'Mustard Seeds', 'Curry Leaves', 'Ghee'],
     allergens: ['Dairy', 'Mustard'],
+    foodType: 'veg',
     dietary: ['Vegetarian']
   },
   {
@@ -23,6 +24,7 @@ export const DISHES = [
     description: 'Steamed fluffy rice-lentil cakes tossed in warm clarified butter, roasted gunpowder lentil podi & curry leaves.',
     ingredients: ['Steamed Idli Batter', 'Pure Cow Ghee', 'Roasted Chana & Urad Podi', 'Dry Red Chilies', 'Sesame Oil', 'Curry Leaves'],
     allergens: ['Dairy', 'Sesame'],
+    foodType: 'veg',
     dietary: ['Vegetarian', 'Gluten-Free']
   },
   {
@@ -36,6 +38,7 @@ export const DISHES = [
     description: 'Crisp black-gram lentil doughnuts spiced with crushed black pepper and ginger, paired with drumstick sambar.',
     ingredients: ['Black Urad Dal', 'Black Peppercorns', 'Fresh Ginger', 'Green Chilies', 'Toor Dal Sambar', 'Coconut Chutney'],
     allergens: ['Mustard'],
+    foodType: 'veg',
     dietary: ['Vegan', 'Gluten-Free']
   },
   {
@@ -49,6 +52,7 @@ export const DISHES = [
     description: 'First-press Chikmagalur Arabica-chicory decoction poured high into frothy farm milk in a steel davara.',
     ingredients: ['80/20 Coffee-Chicory Decoction', 'Whole Milk', 'Cane Sugar'],
     allergens: ['Dairy'],
+    foodType: 'veg',
     dietary: ['Vegetarian', 'Gluten-Free']
   },
   {
@@ -62,6 +66,7 @@ export const DISHES = [
     description: 'Thick golden semolina-rice griddle pancake studded with caramelized onions, coriander, and green chilies.',
     ingredients: ['Bombay Rava (Semolina)', 'Rice Flour', 'Curd', 'Red Onions', 'Coriander', 'Green Chilies', 'Coconut Chutney'],
     allergens: ['Gluten', 'Dairy'],
+    foodType: 'veg',
     dietary: ['Vegetarian']
   },
   {
@@ -75,6 +80,7 @@ export const DISHES = [
     description: 'Warm Karnataka-style spiced lentil & rice medley finished with ghee, roasted cashews & crunchy khara boondi.',
     ingredients: ['Sona Masoori Rice', 'Toor Dal', 'Tamarind Pulp', 'Bisi Bele Spice Blend', 'Cashew Nuts', 'Ghee', 'Besan Boondi'],
     allergens: ['Dairy', 'Tree Nuts'],
+    foodType: 'veg',
     dietary: ['Vegetarian', 'Gluten-Free']
   },
   {
@@ -88,6 +94,7 @@ export const DISHES = [
     description: 'Cooling creamy yogurt rice tempered with mustard seeds, curry leaves, fresh pomegranate rubies & mango pickle.',
     ingredients: ['Steamed Rice', 'Fresh Curd (Yogurt)', 'Milk', 'Pomegranate Arils', 'Mustard Seeds', 'Curry Leaves', 'Mango Pickle'],
     allergens: ['Dairy', 'Mustard'],
+    foodType: 'veg',
     dietary: ['Vegetarian', 'Gluten-Free']
   },
   {
@@ -101,6 +108,7 @@ export const DISHES = [
     description: 'Two flaky, multi-layered Kerala parottas served with rich coconut-cashew mixed vegetable kurma.',
     ingredients: ['Refined Wheat Flour', 'Coconut Milk', 'Cashew Paste', 'Carrots & Green Peas', 'Fennel & Cardamom', 'Curry Leaves'],
     allergens: ['Gluten', 'Tree Nuts'],
+    foodType: 'veg',
     dietary: ['Vegan']
   },
   {
@@ -114,7 +122,50 @@ export const DISHES = [
     description: 'Tawa-seared peppery Chettinad cottage cheese, mint-coriander chutney & pickled onions wrapped in warm paratha.',
     ingredients: ['Whole-Wheat Paratha', 'Fresh Paneer', 'Chettinad Pepper Spice', 'Mint Chutney', 'Pickled Red Onion', 'Yogurt'],
     allergens: ['Dairy', 'Gluten'],
+    foodType: 'veg',
     dietary: ['Vegetarian', 'High Protein']
+  },
+  {
+    id: 'chicken-parotta',
+    name: 'Malabar Parotta & Chicken Curry',
+    category: 'Rice & Mains',
+    price: 145,
+    waitMinutes: 10,
+    image: './assets/dishes/malabar-parotta.jpg',
+    gradient: 'linear-gradient(145deg, rgba(255, 255, 255, 0.56) 0%, rgba(254, 202, 202, 0.46) 100%)',
+    description: 'Two flaky Malabar parottas paired with slow-simmered spicy Andhra-style roasted pepper chicken curry.',
+    ingredients: ['Refined Wheat Flour', 'Chicken Thighs', 'Black Pepper', 'Curry Leaves', 'Onions & Tomatoes', 'Garam Masala'],
+    allergens: ['Gluten'],
+    foodType: 'non-veg',
+    dietary: ['Non-Veg', 'High Protein']
+  },
+  {
+    id: 'chicken-kathi-roll',
+    name: 'Pepper Chicken Kathi Roll',
+    category: 'Quick Bites',
+    price: 125,
+    waitMinutes: 8,
+    image: './assets/dishes/paneer-roll.jpg',
+    gradient: 'linear-gradient(145deg, rgba(255, 255, 255, 0.56) 0%, rgba(254, 205, 211, 0.46) 100%)',
+    description: 'Char-grilled spicy chicken strips, egg-glazed flaky paratha, pickled onions, and fresh mint chutney.',
+    ingredients: ['Whole-Wheat Paratha', 'Chicken Strips', 'Egg Wash', 'Guntur Chili', 'Mint Chutney', 'Pickled Red Onion'],
+    allergens: ['Gluten'],
+    foodType: 'non-veg',
+    dietary: ['Non-Veg', 'High Protein']
+  },
+  {
+    id: 'chicken-65-rice-bowl',
+    name: 'Chicken 65 Spiced Rice Bowl',
+    category: 'Rice & Mains',
+    price: 140,
+    waitMinutes: 9,
+    image: './assets/dishes/bisi-bele-bath.jpg',
+    gradient: 'linear-gradient(145deg, rgba(255, 255, 255, 0.56) 0%, rgba(254, 215, 170, 0.48) 100%)',
+    description: 'Crispy curry-leaf tossed Chicken 65 bites served over aromatic spiced campus rice with cool onion raita.',
+    ingredients: ['Basmati Rice', 'Marinated Chicken 65', 'Curd Raita', 'Curry Leaves', 'Ginger-Garlic', 'Whole Spices'],
+    allergens: ['Dairy'],
+    foodType: 'non-veg',
+    dietary: ['Non-Veg', 'Gluten-Free', 'High Protein']
   },
   {
     id: 'bun-maska-chai',
@@ -127,6 +178,7 @@ export const DISHES = [
     description: 'Warm toasted sweet milk bun slathered with salted butter alongside cardamom-ginger kadak masala chai.',
     ingredients: ['Milk Brioche Bun', 'Salted Butter', 'Assam Tea Leaves', 'Whole Milk', 'Fresh Ginger', 'Green Cardamom'],
     allergens: ['Gluten', 'Dairy'],
+    foodType: 'veg',
     dietary: ['Vegetarian']
   },
   {
@@ -140,6 +192,7 @@ export const DISHES = [
     description: 'Chilled saffron-almond milk infused with Damask rose syrup and topped with crushed pistachios.',
     ingredients: ['Chilled Milk', 'Blanched Almonds', 'Pistachios', 'Rose Syrup', 'Cardamom', 'Dried Rose Petals'],
     allergens: ['Dairy', 'Tree Nuts'],
+    foodType: 'veg',
     dietary: ['Vegetarian', 'Gluten-Free']
   },
   {
@@ -153,6 +206,7 @@ export const DISHES = [
     description: 'Melt-in-mouth khoya dumplings soaked in warm saffron-cardamom syrup, finished with toasted cashews & pistachios.',
     ingredients: ['Milk Solids (Khoya)', 'Refined Flour', 'Cardamom Sugar Syrup', 'Saffron', 'Cashews & Pistachios', 'Ghee'],
     allergens: ['Dairy', 'Gluten', 'Tree Nuts'],
+    foodType: 'veg',
     dietary: ['Vegetarian']
   }
 ];
