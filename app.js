@@ -96,7 +96,7 @@ function getAccountStorageKey(uid) {
 function loadAccountScopedState(uid) {
   const emptyScoped = {
     orders: [],
-    paymentMethod: 'zuelpay',
+    paymentMethod: 'razorpay',
     upiApp: 'GPay',
     upiId: '',
     walletTransactions: [],
@@ -111,7 +111,7 @@ function loadAccountScopedState(uid) {
       orders: Array.isArray(parsed.orders)
         ? parsed.orders.filter((o) => o && o.uid === uid)
         : [],
-      paymentMethod: parsed.paymentMethod === 'wallet' ? 'wallet' : 'zuelpay',
+      paymentMethod: parsed.paymentMethod === 'wallet' ? 'wallet' : 'razorpay',
       upiApp: parsed.upiApp || 'GPay',
       upiId: typeof parsed.upiId === 'string' ? parsed.upiId : '',
       walletTransactions: Array.isArray(parsed.walletTransactions)
@@ -145,7 +145,7 @@ function loadState() {
         hideFlagged: Boolean(parsed.hideFlagged),
         selectedSlot: parsed.selectedSlot || 'asap',
         customTime: parsed.customTime || '',
-        paymentMethod: scoped ? scoped.paymentMethod : 'zuelpay',
+        paymentMethod: scoped ? scoped.paymentMethod : 'razorpay',
         upiApp: scoped ? scoped.upiApp : 'GPay',
         upiId: scoped ? scoped.upiId : '',
         walletTransactions: scoped ? scoped.walletTransactions : [],
@@ -166,7 +166,7 @@ function loadState() {
     hideFlagged: false,
     selectedSlot: 'asap',
     customTime: '',
-    paymentMethod: 'zuelpay',
+    paymentMethod: 'razorpay',
     upiApp: 'GPay',
     upiId: '',
     walletTransactions: [],
@@ -199,15 +199,7 @@ let isToppingUp = false;
 let walletTopUpAmount = 500;
 let walletTopUpError = '';
 let isSyncingAuthSignup = false;
-let activeZuelPayCheckout = null;
-let zuelpayPollTimer = null;
-let zuelpayCountdownTimer = null;
-let isConfirmingZuelPay = false;
-let zuelpayModalTab = 'upi';
-let zuelpayModalStage = 'checkout';
-let zuelpaySuccessInfo = null;
-let zuelpayVpaStatus = null;
-let zuelpayCardError = '';
+let isVerifyingRazorpay = false;
 let showOtherUpiApps = false;
 let unsubscribeOrders = null;
 
@@ -218,23 +210,6 @@ function isMobileDevice() {
     ) ||
     (navigator.maxTouchPoints > 1 && window.innerWidth <= 900)
   );
-}
-
-function buildZuelPayUpiDeepLink({
-  merchantVpa = 'svescanteen@zuelpay',
-  amount,
-  orderId,
-  merchantName = 'Canoe and Cuisine SVES'
-}) {
-  const params = new URLSearchParams({
-    pa: merchantVpa,
-    pn: merchantName,
-    tr: orderId,
-    tn: `Campus Canteen Order ${orderId}`,
-    am: Number(amount).toFixed(2),
-    cu: 'INR'
-  });
-  return `upi://pay?${params.toString()}`;
 }
 
 function formatFirebaseError(err, fallback) {
@@ -275,20 +250,17 @@ function resetUserScopedSession({ preserveCart = false } = {}) {
   }
   state.orders = [];
   state.walletTransactions = [];
-  state.paymentMethod = 'zuelpay';
+  state.paymentMethod = 'razorpay';
   state.upiApp = 'GPay';
   state.upiId = '';
   if (!preserveCart) {
     state.cart = {};
   }
-  zuelpayVpaStatus = null;
-  zuelpayCardError = '';
-  zuelpaySuccessInfo = null;
-  zuelpayModalStage = 'checkout';
+  isVerifyingRazorpay = false;
   walletTopUpAmount = 500;
   walletTopUpError = '';
   if (activeQrOrderId) closeQrModal();
-  if (activeZuelPayCheckout) closeZuelPayModal();
+  hideRazorpayProcessingOverlay();
 }
 
 async function syncUserProfileFromFirestore(firebaseUser) {
@@ -348,7 +320,7 @@ async function syncUserProfileFromFirestore(firebaseUser) {
 async function syncWalletHistory(uid) {
   if (!uid) return;
   try {
-    const res = await fetch(`${API_BASE_URL}/api/zuelpay-initiate`, {
+    const res = await fetch(`${API_BASE_URL}/api/verify-razorpay-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'wallet-history', uid })
@@ -425,29 +397,17 @@ async function initiateWalletTopUpCheckout(rawAmount) {
   renderMain();
 
   try {
-    const initiateRes = await fetch(`${API_BASE_URL}/api/zuelpay-initiate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'wallet-initiate',
-        uid,
-        amount,
-        campusId: state.user.campusId,
-        email: state.user.email,
-        name: state.user.name,
-        upiApp: state.upiApp || 'UPI'
-      })
+    await launchRazorpayCheckout({
+      purpose: 'wallet_topup',
+      amount,
+      uid,
+      campusId: state.user.campusId,
+      email: state.user.email,
+      name: state.user.name
     });
-
-    const session = await initiateRes.json().catch(() => ({}));
-    if (!initiateRes.ok || !session.ok) {
-      throw new Error(session.error || 'Could not initiate ZuelPay wallet top-up.');
-    }
-
-    openZuelPayModal(null, { ...session, purpose: 'wallet_topup', paymentMethod: 'upi' });
   } catch (err) {
     console.error('Wallet top-up initiation failed:', err);
-    walletTopUpError = err && err.message ? err.message : 'Could not reach ZuelPay gateway.';
+    walletTopUpError = err && err.message ? err.message : 'Could not initiate Razorpay checkout.';
     showToast(walletTopUpError);
   } finally {
     isToppingUp = false;
@@ -1180,7 +1140,7 @@ function renderLoginView() {
           </div>
 
           <div class="wallet-topup-controls">
-            <div class="wallet-topup-label">Add Money via ZuelPay UPI or Card</div>
+            <div class="wallet-topup-label">Add Money via Razorpay (UPI, Card, NetBanking)</div>
             <div class="wallet-quick-chips">
               ${quickAmounts
         .map(
@@ -1213,7 +1173,7 @@ function renderLoginView() {
                 class="btn btn-primary"
                 ${isToppingUp ? 'disabled' : ''}
               >
-                ${isToppingUp ? 'Opening ZuelPay...' : `Proceed to Pay ${formatMoney(Number(walletTopUpAmount) || 0)}`}
+                ${isToppingUp ? 'Opening Razorpay...' : `Proceed to Pay ${formatMoney(Number(walletTopUpAmount) || 0)}`}
               </button>
             </div>
             ${walletTopUpError ? `<div class="auth-alert error" style="margin: 8px 0 0;"><span>${walletTopUpError}</span></div>` : ''}
@@ -1231,7 +1191,7 @@ function renderLoginView() {
                         <div class="wallet-history-row">
                           <div>
                             <strong>${tx.description || 'Campus Wallet Top-Up'}</strong>
-                            <div class="wallet-history-meta">${tx.paymentMethod || 'ZuelPay'} · Ref: ${tx.referenceId || tx.id} · ${formatClock(tx.timestampMs || Date.now())}</div>
+                            <div class="wallet-history-meta">${tx.paymentMethod || 'Razorpay'} · Payment ID: ${tx.referenceId || tx.id} · ${formatClock(tx.timestampMs || Date.now())}</div>
                           </div>
                           <span class="wallet-credit-amt">+${formatMoney(tx.amount)}</span>
                         </div>
@@ -1668,7 +1628,7 @@ function renderOrdersView() {
                     </ul>
 
                     <div class="payment-meta-line">
-                      Paid via ${order.paymentMethod || 'ZuelPay'} · Ref: ${order.transactionId || 'PAY-704120'}
+                      Paid via ${order.paymentMethod || 'Razorpay'} · ${String(order.transactionId || '').startsWith('pay_') ? 'Razorpay Payment ID' : 'Ref'}: <strong>${order.transactionId || 'N/A'}</strong>
                     </div>
 
                     ${isCompleted
@@ -1823,7 +1783,7 @@ function renderTray() {
 
   const subtotal = items.reduce((sum, item) => sum + item.price * item.qty, 0);
   const isLoggedIn = Boolean(state.user && (!isFirebaseConfigured() || isUserAuthenticated()));
-  const activePayMethod = state.paymentMethod === 'wallet' ? 'wallet' : 'zuelpay';
+  const activePayMethod = state.paymentMethod === 'wallet' ? 'wallet' : 'razorpay';
   const insufficientWallet = activePayMethod === 'wallet' && isLoggedIn && state.user.balance < subtotal;
 
   let paymentPanelHtml = '';
@@ -1844,11 +1804,11 @@ function renderTray() {
     paymentPanelHtml = `
       <div class="pay-panel">
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-          <span style="font-size: 12px; font-weight: 700;">ZuelPay Payment Gateway</span>
-          <span class="status-pill scheduled" style="padding: 2px 8px; font-size: 10px;">UPI · Card</span>
+          <span style="font-size: 12px; font-weight: 700;">Razorpay Standard Checkout</span>
+          <span class="status-pill scheduled" style="padding: 2px 8px; font-size: 10px;">Test Mode · UPI · Card</span>
         </div>
         <div style="font-size: 12px; color: var(--ink-secondary); line-height: 1.45;">
-          Continue to open our ZuelPay checkout gateway to pay securely via UPI QR, UPI ID, or Debit/Credit Card.
+          Continue to open Razorpay Test Mode checkout to pay securely via UPI, Cards, Wallets, or NetBanking.
         </div>
       </div>
     `;
@@ -1912,7 +1872,7 @@ function renderTray() {
     <div class="field-group" style="margin-bottom: 0;">
       <label>Payment Method</label>
       <div class="payment-methods">
-        <button type="button" class="pay-tab ${activePayMethod === 'zuelpay' ? 'active' : ''}" data-pay-method="zuelpay">ZuelPay</button>
+        <button type="button" class="pay-tab ${activePayMethod === 'razorpay' ? 'active' : ''}" data-pay-method="razorpay">Razorpay</button>
         <button type="button" class="pay-tab ${activePayMethod === 'wallet' ? 'active' : ''}" data-pay-method="wallet">Wallet</button>
       </div>
     </div>
@@ -1925,9 +1885,9 @@ function renderTray() {
             ${isProcessingPayment
         ? activePayMethod === 'wallet'
           ? 'Processing Campus Wallet...'
-          : 'Opening ZuelPay Gateway...'
+          : 'Opening Razorpay...'
         : insufficientWallet
-          ? 'Top Up Wallet or Use ZuelPay'
+          ? 'Top Up Wallet or Use Razorpay'
           : activePayMethod === 'wallet'
             ? `Pay ${formatMoney(subtotal)} via Wallet`
             : `Continue to Pay ${formatMoney(subtotal)}`
@@ -2226,608 +2186,229 @@ function closeTray() {
   backdrop.setAttribute('aria-hidden', 'true');
 }
 
-function stopZuelPayPolling() {
-  if (zuelpayPollTimer) {
-    clearInterval(zuelpayPollTimer);
-    zuelpayPollTimer = null;
-  }
-  if (zuelpayCountdownTimer) {
-    clearInterval(zuelpayCountdownTimer);
-    zuelpayCountdownTimer = null;
-  }
-}
-
-function detectCardBrand(digits) {
-  if (/^4/.test(digits)) return 'Visa';
-  if (/^(5[1-5]|222[1-9]|22[3-9]\d|2[3-6]\d{2}|27[01]\d|2720)/.test(digits)) return 'Mastercard';
-  if (/^(60|65|81|82|508)/.test(digits)) return 'RuPay';
-  return 'Card';
-}
-
-function luhnCheck(digits) {
-  if (!/^\d{13,19}$/.test(digits)) return false;
-  let sum = 0;
-  let shouldDouble = false;
-  for (let i = digits.length - 1; i >= 0; i -= 1) {
-    let digit = Number(digits[i]);
-    if (shouldDouble) {
-      digit *= 2;
-      if (digit > 9) digit -= 9;
-    }
-    sum += digit;
-    shouldDouble = !shouldDouble;
-  }
-  return sum % 10 === 0;
-}
-
-function validateCardExpiry(expiryStr) {
-  const match = /^(\d{2})\/(\d{2})$/.exec(String(expiryStr || '').trim());
-  if (!match) return false;
-  const month = Number(match[1]);
-  const year = 2000 + Number(match[2]);
-  if (month < 1 || month > 12) return false;
-  const now = new Date();
-  const currentYear = now.getFullYear();
-  const currentMonth = now.getMonth() + 1;
-  return year > currentYear || (year === currentYear && month >= currentMonth);
-}
-
-function formatCardNumber(raw) {
-  const digits = String(raw || '').replace(/\D/g, '').slice(0, 19);
-  return digits.replace(/(\d{4})(?=\d)/g, '$1 ');
-}
-
-function formatCardExpiry(raw) {
-  const digits = String(raw || '').replace(/\D/g, '').slice(0, 4);
-  if (digits.length >= 3) {
-    return `${digits.slice(0, 2)}/${digits.slice(2)}`;
-  }
-  return digits;
-}
-
-function formatCountdown(expiresAtMs) {
-  const diffMs = Math.max(0, Number(expiresAtMs || 0) - Date.now());
-  const totalSec = Math.floor(diffMs / 1000);
-  const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
-  const secs = String(totalSec % 60).padStart(2, '0');
-  return `${mins}:${secs}`;
-}
-
-function isZuelPaySessionExpired(session) {
-  return Boolean(session && session.expiresAt && Date.now() >= Number(session.expiresAt));
-}
-
-function startZuelPayCountdown() {
-  if (zuelpayCountdownTimer) {
-    clearInterval(zuelpayCountdownTimer);
-    zuelpayCountdownTimer = null;
-  }
-  zuelpayCountdownTimer = setInterval(() => {
-    if (!activeZuelPayCheckout || zuelpayModalStage !== 'checkout') return;
-    const { session } = activeZuelPayCheckout;
-    const timerEl = document.getElementById('zuelpay-timer-text');
-    if (timerEl) {
-      const expired = isZuelPaySessionExpired(session);
-      timerEl.textContent = expired ? 'Session expired' : `Expires in ${formatCountdown(session.expiresAt)}`;
-      if (expired) {
-        clearInterval(zuelpayCountdownTimer);
-        zuelpayCountdownTimer = null;
-        renderZuelPayModal();
-      }
-    }
-  }, 1000);
-}
-
-function closeZuelPayModal() {
-  stopZuelPayPolling();
-  activeZuelPayCheckout = null;
-  isConfirmingZuelPay = false;
-  zuelpayModalStage = 'checkout';
-  zuelpaySuccessInfo = null;
-  zuelpayVpaStatus = null;
-  zuelpayCardError = '';
-  const backdrop = document.getElementById('zuelpay-modal-backdrop');
-  if (backdrop) {
-    backdrop.classList.remove('is-open');
-    backdrop.setAttribute('aria-hidden', 'true');
-  }
-}
-
-function renderZuelPayModal() {
-  if (!activeZuelPayCheckout) return;
-  const { orderDraft, session } = activeZuelPayCheckout;
-  const backdrop = document.getElementById('zuelpay-modal-backdrop');
-  const content = document.getElementById('zuelpay-modal-content');
-  if (!backdrop || !content) return;
-
-  const isWalletTopUp = session.purpose === 'wallet_topup';
-  const amount = Number(isWalletTopUp ? session.amount : (orderDraft ? orderDraft.total : session.amount));
-  const itemCount = orderDraft && Array.isArray(orderDraft.items)
-    ? orderDraft.items.reduce((sum, item) => sum + Number(item.qty || 1), 0)
-    : 0;
-  const expired = isZuelPaySessionExpired(session);
-  const merchantVpa = session.merchantVpa || 'svescanteen@zuelpay';
-  const refCode = session.referenceId || (orderDraft ? orderDraft.id : session.sessionId);
-  const qrHtml = session.qrImageUrl
-    ? `<img src="${session.qrImageUrl}" alt="Scan UPI QR Code to Pay" />`
-    : generateQrSvg(session.upiDeepLink || `ZUELPAY:${session.sessionId}`);
-
-  if (zuelpayModalStage === 'processing') {
-    content.innerHTML = `
-      <div class="zp-sheet">
-        <div class="zp-stage-panel">
-          <div class="zp-spinner-ring" aria-hidden="true"></div>
-          <h3>Verifying payment with ZuelPay...</h3>
-          <p>Authorizing ${formatMoney(amount)} ${isWalletTopUp ? 'for Campus Wallet' : `for Order #${orderDraft.id}`}. Please wait.</p>
-        </div>
-        <div class="zp-trust-footer">
-          ${ICONS.lock}
-          <span>256-bit Encrypted · Powered by ZuelPay · Instant Campus Settlement</span>
-        </div>
-      </div>
-    `;
-    backdrop.classList.add('is-open');
-    backdrop.setAttribute('aria-hidden', 'false');
-    return;
-  }
-
-  if (zuelpayModalStage === 'success') {
-    const sInfo = zuelpaySuccessInfo || {};
-    content.innerHTML = `
-      <div class="zp-sheet">
-        <div class="zp-stage-panel zp-success-panel">
-          <div class="zp-check-circle" aria-hidden="true">
-            ${ICONS.check}
-          </div>
-          <h3>${isWalletTopUp ? `${formatMoney(amount)} Added to Campus Wallet!` : 'Payment Confirmed!'}</h3>
-          <p>
-            ${isWalletTopUp
-        ? `Updated Wallet Balance: <strong>${formatMoney(sInfo.newBalance ?? (state.user ? state.user.balance : amount))}</strong>`
-        : `Order <strong>#${orderDraft.id}</strong> confirmed via <strong>${sInfo.paymentMethod || 'ZuelPay'}</strong>.`
-      }
-          </p>
-        </div>
-        <div class="zp-trust-footer">
-          ${ICONS.lock}
-          <span>256-bit Encrypted · Powered by ZuelPay · Instant Campus Settlement</span>
-        </div>
-      </div>
-    `;
-    backdrop.classList.add('is-open');
-    backdrop.setAttribute('aria-hidden', 'false');
-    return;
-  }
-
-  const vpaValue = zuelpayVpaStatus?.vpa ?? state.upiId ?? '';
-  const upiCtaLabel = isWalletTopUp
-    ? `Add ${formatMoney(amount)} via UPI`
-    : `Pay ${formatMoney(amount)} via UPI`;
-  const cardCtaLabel = isWalletTopUp
-    ? `Add ${formatMoney(amount)} Securely`
-    : `Pay ${formatMoney(amount)} Securely`;
-
-  const upiTabHtml = `
-    <div class="zp-tab-body">
-      <div class="zp-qr-card">
-        <div class="zp-qr-box">
-          <span class="zp-corner tl" aria-hidden="true"></span>
-          <span class="zp-corner tr" aria-hidden="true"></span>
-          <span class="zp-corner bl" aria-hidden="true"></span>
-          <span class="zp-corner br" aria-hidden="true"></span>
-          ${qrHtml}
-        </div>
-        <div class="zp-qr-meta">
-          <div class="zp-app-badges">
-            ${UPI_PRIMARY_APPS.map((a) => `<span class="zp-app-chip">${a.icon}<span>${a.label}</span></span>`).join('')}
-          </div>
-          <div class="zp-vpa-copy">Merchant VPA: <strong>${merchantVpa}</strong></div>
-        </div>
-      </div>
-
-      <div class="zp-quick-apps">
-        ${UPI_PRIMARY_APPS.map(
-    (app) => `
-            <a
-              href="${buildZuelPayUpiDeepLink({ merchantVpa, amount, orderId: refCode })}"
-              class="zp-quick-app-btn"
-              data-zuelpay-quick-app="${app.id}"
-            >
-              ${app.icon}
-              <span>${app.label}</span>
-            </a>
-          `
-  ).join('')}
-      </div>
-
-      <div class="zp-vpa-section">
-        <label for="zuelpay-vpa-input" class="zp-field-label">Pay via UPI ID</label>
-        <div class="zp-vpa-row">
-          <input
-            id="zuelpay-vpa-input"
-            class="text-input"
-            type="text"
-            value="${String(vpaValue).replace(/"/g, '&quot;')}"
-            placeholder="yourname@okaxis"
-          />
-          <button
-            type="button"
-            id="zuelpay-verify-vpa-btn"
-            class="btn btn-secondary zp-verify-btn"
-            ${zuelpayVpaStatus?.state === 'verifying' || expired ? 'disabled' : ''}
-          >
-            ${zuelpayVpaStatus?.state === 'verifying' ? 'Checking...' : 'Verify'}
-          </button>
-        </div>
-        ${zuelpayVpaStatus?.state === 'verified'
-      ? `<div class="zp-vpa-badge valid">${ICONS.check}<span>Verified · ${zuelpayVpaStatus.accountName}</span></div>`
-      : zuelpayVpaStatus?.state === 'error'
-        ? `<div class="zp-vpa-badge error"><span>${zuelpayVpaStatus.message}</span></div>`
-        : ''
-    }
-      </div>
-
-      <button
-        type="button"
-        id="zuelpay-upi-pay-btn"
-        class="btn btn-primary btn-lg zp-pay-btn"
-        ${expired || isConfirmingZuelPay ? 'disabled' : ''}
-      >
-        ${expired ? 'Session Expired — Close & Retry' : upiCtaLabel}
-      </button>
-    </div>
-  `;
-
-  const cardTabHtml = `
-    <form id="zuelpay-card-form" class="zp-tab-body" novalidate>
-      <div class="field-group" style="margin-bottom: 10px;">
-        <div class="zp-card-label-row">
-          <label for="zuelpay-card-number">Card Number</label>
-          <span id="zuelpay-card-brand-badge" class="zp-card-brand-pill">Card</span>
-        </div>
-        <input
-          id="zuelpay-card-number"
-          class="text-input"
-          type="text"
-          inputmode="numeric"
-          autocomplete="cc-number"
-          maxlength="23"
-          placeholder="0000 0000 0000 0000"
-          required
-        />
-      </div>
-
-      <div class="field-group" style="margin-bottom: 10px;">
-        <label for="zuelpay-card-name">Cardholder Name</label>
-        <input
-          id="zuelpay-card-name"
-          class="text-input"
-          type="text"
-          autocomplete="cc-name"
-          placeholder="Name on Debit / Credit Card"
-          required
-        />
-      </div>
-
-      <div class="card-grid-2" style="margin-bottom: 10px;">
-        <div class="field-group" style="margin-bottom: 0;">
-          <label for="zuelpay-card-expiry">Expiry (MM/YY)</label>
-          <input
-            id="zuelpay-card-expiry"
-            class="text-input"
-            type="text"
-            inputmode="numeric"
-            autocomplete="cc-exp"
-            maxlength="5"
-            placeholder="MM/YY"
-            required
-          />
-        </div>
-        <div class="field-group" style="margin-bottom: 0;">
-          <label for="zuelpay-card-cvv">CVV</label>
-          <input
-            id="zuelpay-card-cvv"
-            class="text-input"
-            type="password"
-            inputmode="numeric"
-            autocomplete="cc-csc"
-            maxlength="4"
-            placeholder="•••"
-            required
-          />
-        </div>
-      </div>
-
-      ${zuelpayCardError ? `<div class="auth-alert error" style="margin: 0 0 10px;"><span>${zuelpayCardError}</span></div>` : ''}
-
-      <button
-        type="submit"
-        id="zuelpay-card-pay-btn"
-        class="btn btn-primary btn-lg zp-pay-btn"
-        ${expired || isConfirmingZuelPay ? 'disabled' : ''}
-      >
-        ${expired ? 'Session Expired — Close & Retry' : cardCtaLabel}
-      </button>
-    </form>
-  `;
-
+function showRazorpayProcessingOverlay(title, subtitle) {
+  const overlay = document.getElementById('wallet-processing-overlay');
+  const content = document.getElementById('wallet-processing-content');
+  if (!overlay || !content) return;
   content.innerHTML = `
-    <div class="zp-sheet">
-      <div class="zp-header">
-        <div class="zp-header-top">
-          <div class="zp-brand-wrap">
-            <img class="zp-crest" src="./assets/vishnu-logo.png" alt="Canoe and Cuisine" />
-            <div>
-              <div class="zp-brand-title">Canoe and Cuisine</div>
-              <div class="zp-secured-pill">${ICONS.lock}<span>Secured by ZuelPay</span></div>
-            </div>
-          </div>
-          <button id="close-zuelpay-modal-btn" class="icon-btn" aria-label="Close ZuelPay checkout">✕</button>
-        </div>
-
-        <div class="zp-context-row">
-          <div>
-            <div class="zp-context-title">
-              ${isWalletTopUp ? 'Campus Wallet Top-Up' : `Order #${orderDraft.id}`}
-            </div>
-            <div class="zp-context-sub">
-              ${isWalletTopUp
-      ? `Current Balance: ${formatMoney(state.user ? state.user.balance : 0)}`
-      : `${itemCount} ${itemCount === 1 ? 'item' : 'items'} · ${orderDraft.counter}`
-    }
-            </div>
-          </div>
-          <div class="zp-amount-col">
-            <div id="zuelpay-modal-title" class="zp-amount-total">${formatMoney(amount)}</div>
-            <div id="zuelpay-timer-text" class="zp-timer-pill ${expired ? 'expired' : ''}">
-              ${expired ? 'Session expired' : `Expires in ${formatCountdown(session.expiresAt)}`}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="zp-method-tabs" role="tablist" aria-label="Payment method">
-        <button
-          type="button"
-          role="tab"
-          aria-selected="${zuelpayModalTab === 'upi' ? 'true' : 'false'}"
-          class="zp-method-tab ${zuelpayModalTab === 'upi' ? 'active' : ''}"
-          data-zuelpay-tab="upi"
-        >
-          UPI
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected="${zuelpayModalTab === 'card' ? 'true' : 'false'}"
-          class="zp-method-tab ${zuelpayModalTab === 'card' ? 'active' : ''}"
-          data-zuelpay-tab="card"
-        >
-          Card
-        </button>
-      </div>
-
-      ${zuelpayModalTab === 'upi' ? upiTabHtml : cardTabHtml}
-
-      <div class="zp-trust-footer">
-        ${ICONS.lock}
-        <span>256-bit Encrypted · Powered by ZuelPay · Instant Campus Settlement</span>
-      </div>
-    </div>
+    <div class="glass-spinner-ring" aria-hidden="true"></div>
+    <div class="glass-processing-badge">${ICONS.lock}<span>Razorpay Verified</span></div>
+    <h3 style="margin: 0; font-size: 19px;">${title}</h3>
+    <p style="margin: 0; font-size: 13px; color: var(--ink-secondary);">${subtitle}</p>
   `;
-
-  backdrop.classList.add('is-open');
-  backdrop.setAttribute('aria-hidden', 'false');
+  overlay.classList.add('is-open');
+  overlay.setAttribute('aria-hidden', 'false');
 }
 
-function openZuelPayModal(orderDraft, session) {
-  stopZuelPayPolling();
-  const normalizedSession = {
-    ...session,
-    expiresAt: session.expiresAt || Date.now() + 5 * 60 * 1000,
-    purpose: session.purpose || (orderDraft ? 'order' : 'wallet_topup')
-  };
-  activeZuelPayCheckout = { orderDraft, session: normalizedSession };
-  isConfirmingZuelPay = false;
-  zuelpayModalStage = 'checkout';
-  zuelpaySuccessInfo = null;
-  zuelpayCardError = '';
-  zuelpayModalTab = normalizedSession.paymentMethod === 'card' ? 'card' : 'upi';
-  zuelpayVpaStatus = state.upiId ? { state: 'idle', vpa: state.upiId } : null;
-  renderZuelPayModal();
-  startZuelPayCountdown();
+function hideRazorpayProcessingOverlay() {
+  const overlay = document.getElementById('wallet-processing-overlay');
+  if (!overlay) return;
+  overlay.classList.remove('is-open');
+  overlay.setAttribute('aria-hidden', 'true');
 }
 
-async function verifyZuelPayVpa() {
-  const inputEl = document.getElementById('zuelpay-vpa-input');
-  const vpa = String(inputEl ? inputEl.value : state.upiId || '').trim().toLowerCase();
-  state.upiId = vpa;
-  saveState();
-
-  zuelpayVpaStatus = { state: 'verifying', vpa };
-  renderZuelPayModal();
-
-  try {
-    const res = await fetch(`${API_BASE_URL}/api/zuelpay-initiate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'verify-vpa', vpa })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.valid) {
-      zuelpayVpaStatus = {
-        state: 'error',
-        vpa,
-        message: data.error || 'Please enter a valid UPI ID (e.g. name@okaxis).'
-      };
-    } else {
-      zuelpayVpaStatus = {
-        state: 'verified',
-        vpa: data.vpa || vpa,
-        accountName: data.accountName || 'Verified UPI Account'
-      };
-    }
-  } catch {
-    const fallbackValid = /^[a-z0-9._-]{2,256}@[a-z0-9.-]{2,64}$/i.test(vpa);
-    zuelpayVpaStatus = fallbackValid
-      ? { state: 'verified', vpa, accountName: 'Verified UPI Handle' }
-      : { state: 'error', vpa, message: 'Please enter a valid UPI ID (e.g. name@okaxis).' };
+function ensureRazorpayLoaded() {
+  if (typeof window.Razorpay === 'function') {
+    return Promise.resolve(window.Razorpay);
   }
-  renderZuelPayModal();
-}
-
-async function confirmZuelPayPayment({ paymentMethodLabel }) {
-  if (!activeZuelPayCheckout || isConfirmingZuelPay) return;
-  const { orderDraft, session } = activeZuelPayCheckout;
-  if (isZuelPaySessionExpired(session)) {
-    renderZuelPayModal();
-    return;
-  }
-
-  isConfirmingZuelPay = true;
-  zuelpayModalStage = 'processing';
-  if (zuelpayCountdownTimer) {
-    clearInterval(zuelpayCountdownTimer);
-    zuelpayCountdownTimer = null;
-  }
-  renderZuelPayModal();
-
-  const isWalletTopUp = session.purpose === 'wallet_topup';
-  const amount = Number(isWalletTopUp ? session.amount : orderDraft.total);
-  const delayPromise = new Promise((resolve) => setTimeout(resolve, 1500));
-
-  try {
-    if (isWalletTopUp) {
-      const uid = (auth && auth.currentUser && auth.currentUser.uid) || (state.user && state.user.uid);
-      const confirmPromise = fetch(`${API_BASE_URL}/api/zuelpay-initiate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'wallet-confirm',
-          sessionId: session.sessionId,
-          referenceId: session.referenceId,
-          uid,
-          amount,
-          paymentMethod: paymentMethodLabel
-        })
-      }).then(async (r) => {
-        const data = await r.json().catch(() => ({}));
-        if (!r.ok || !data.ok) {
-          throw new Error(data.error || 'Wallet top-up verification failed.');
-        }
-        return data;
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[src*="checkout.razorpay.com/v1/checkout.js"]');
+    if (existing) {
+      existing.addEventListener('load', () => {
+        if (typeof window.Razorpay === 'function') resolve(window.Razorpay);
+        else reject(new Error('Razorpay Checkout SDK failed to initialize.'));
       });
-
-      const [confirmData] = await Promise.all([confirmPromise, delayPromise]);
-      let updatedBalance =
-        typeof confirmData.newBalance === 'number'
-          ? confirmData.newBalance
-          : (state.user ? state.user.balance : 0) + amount;
-
-      if (isFirebaseConfigured() && db && auth && auth.currentUser) {
-        try {
-          const freshSnap = await getDoc(doc(db, 'users', auth.currentUser.uid));
-          if (freshSnap.exists() && typeof freshSnap.data().balance === 'number') {
-            updatedBalance = freshSnap.data().balance;
-          }
-        } catch { }
-      }
-
-      if (state.user) {
-        state.user.balance = updatedBalance;
-      }
-      if (confirmData.transaction) {
-        state.walletTransactions = [
-          confirmData.transaction,
-          ...(state.walletTransactions || []).filter((t) => t.id !== confirmData.transaction.id)
-        ];
-      }
-      saveState();
-
-      zuelpaySuccessInfo = { newBalance: updatedBalance, paymentMethod: paymentMethodLabel };
-      zuelpayModalStage = 'success';
-      renderZuelPayModal();
-      render();
-
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-      closeZuelPayModal();
-      showToast(`${formatMoney(amount)} added to Campus Wallet!`);
+      existing.addEventListener('error', () =>
+        reject(new Error('Could not load Razorpay Checkout script. Check your network connection.'))
+      );
       return;
     }
-
-    let callbackResult = {
-      ok: true,
-      sessionId: session.sessionId,
-      orderId: orderDraft.id,
-      paymentMethod: paymentMethodLabel,
-      callbackStatus: 'PAID',
-      transactionId: session.transactionId || `ZP-TXN-${Date.now().toString(36).toUpperCase()}`
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () => {
+      if (typeof window.Razorpay === 'function') resolve(window.Razorpay);
+      else reject(new Error('Razorpay Checkout SDK failed to initialize.'));
     };
+    script.onerror = () =>
+      reject(new Error('Could not load Razorpay Checkout script. Check your network connection.'));
+    document.head.appendChild(script);
+  });
+}
 
-    const confirmPromise = fetch(`${API_BASE_URL}/api/zuelpay-initiate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'order-confirm',
-        sessionId: session.sessionId,
-        orderId: orderDraft.id,
-        paymentMethod: paymentMethodLabel,
-        status: 'PAID',
-        transactionId: callbackResult.transactionId
-      })
+async function launchRazorpayCheckout({
+  purpose,
+  amount,
+  uid,
+  campusId,
+  email,
+  name,
+  orderDraft = null
+}) {
+  const createRes = await fetch(`${API_BASE_URL}/api/create-razorpay-order`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      purpose,
+      amount,
+      uid,
+      campusId,
+      email,
+      name,
+      ...(orderDraft ? { orderId: orderDraft.id, orderDraft } : {})
     })
-      .then(async (r) => (r.ok ? r.json().catch(() => callbackResult) : callbackResult))
-      .catch(() => callbackResult);
+  });
 
-    const [resolvedCallback] = await Promise.all([confirmPromise, delayPromise]);
-    callbackResult = resolvedCallback && resolvedCallback.ok ? resolvedCallback : callbackResult;
+  const orderData = await createRes.json().catch(() => ({}));
+  if (!createRes.ok || !orderData.ok || !orderData.razorpayOrderId || !orderData.keyId) {
+    throw new Error(orderData.error || 'Could not create Razorpay order.');
+  }
 
-    const paidOrder = {
-      ...orderDraft,
-      status: 'Paid',
-      transactionId:
-        (callbackResult && callbackResult.transactionId) ||
-        session.transactionId ||
-        session.sessionId,
-      paymentMethod: paymentMethodLabel
-    };
+  const RazorpayCtor = await ensureRazorpayLoaded();
 
-    if (isFirebaseConfigured() && db && auth && auth.currentUser) {
+  const isWalletTopUp = purpose === 'wallet_topup';
+  const rzp = new RazorpayCtor({
+    key: orderData.keyId,
+    amount: orderData.amountPaise,
+    currency: orderData.currency || 'INR',
+    name: 'Canoe and Cuisine · SVES',
+    description: isWalletTopUp
+      ? 'Campus Wallet Top-Up'
+      : `Order #${orderDraft.id} · ${orderDraft.counter}`,
+    image: './assets/vishnu-logo.png',
+    order_id: orderData.razorpayOrderId,
+    prefill: {
+      name: name || 'Campus User',
+      email: email || ''
+    },
+    notes: {
+      purpose,
+      uid,
+      campusId: campusId || 'CAMPUS',
+      ...(orderDraft ? { canteenOrderId: orderDraft.id } : {})
+    },
+    theme: {
+      color: '#d97706'
+    },
+    modal: {
+      ondismiss: () => {
+        if (!isVerifyingRazorpay) {
+          showToast('Razorpay payment cancelled.');
+        }
+      }
+    },
+    handler: async (response) => {
+      if (isVerifyingRazorpay) return;
+      isVerifyingRazorpay = true;
+      showRazorpayProcessingOverlay(
+        'Verifying Payment...',
+        isWalletTopUp
+          ? 'Confirming Razorpay signature & crediting Campus Wallet in Firestore'
+          : `Confirming Razorpay signature & saving Order #${orderDraft.id} in Firestore`
+      );
+
       try {
-        await setDoc(doc(db, 'orders', paidOrder.id), paidOrder);
+        const verifyRes = await fetch(`${API_BASE_URL}/api/verify-razorpay-payment`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            purpose,
+            uid,
+            amount,
+            razorpay_order_id: response.razorpay_order_id,
+            razorpay_payment_id: response.razorpay_payment_id,
+            razorpay_signature: response.razorpay_signature,
+            ...(orderDraft ? { orderDraft } : {})
+          })
+        });
+
+        const verifyData = await verifyRes.json().catch(() => ({}));
+        if (!verifyRes.ok || !verifyData.ok || !verifyData.verified) {
+          throw new Error(verifyData.error || 'Razorpay payment verification failed.');
+        }
+
+        if (isWalletTopUp) {
+          let updatedBalance =
+            typeof verifyData.newBalance === 'number'
+              ? verifyData.newBalance
+              : (state.user ? state.user.balance : 0) + amount;
+
+          if (isFirebaseConfigured() && db && auth && auth.currentUser) {
+            try {
+              const freshSnap = await getDoc(doc(db, 'users', auth.currentUser.uid));
+              if (freshSnap.exists() && typeof freshSnap.data().balance === 'number') {
+                updatedBalance = freshSnap.data().balance;
+              }
+            } catch { }
+          }
+
+          if (state.user && getActiveUserUid() === uid) {
+            state.user.balance = updatedBalance;
+          }
+          if (verifyData.transaction) {
+            state.walletTransactions = [
+              verifyData.transaction,
+              ...(state.walletTransactions || []).filter(
+                (t) => t.id !== verifyData.transaction.id
+              )
+            ];
+          }
+          saveState();
+          hideRazorpayProcessingOverlay();
+          render();
+          showToast(
+            `${formatMoney(amount)} added to Campus Wallet! (${verifyData.paymentId})`
+          );
+          return;
+        }
+
+        const paidOrder = verifyData.order || {
+          ...orderDraft,
+          status: 'Paid',
+          transactionId: verifyData.paymentId || response.razorpay_payment_id,
+          paymentMethod: verifyData.paymentMethod || 'Razorpay'
+        };
+
+        const activeUid = paidOrder.uid || getActiveUserUid();
+        state.orders = [
+          paidOrder,
+          ...state.orders.filter((o) => o && o.uid === activeUid && o.id !== paidOrder.id)
+        ];
+        state.cart = {};
+        saveState();
+        hideRazorpayProcessingOverlay();
+        navigate('orders');
+        showToast(
+          `Order #${paidOrder.id} confirmed! Payment ID: ${paidOrder.transactionId}`
+        );
       } catch (err) {
-        console.error('Firestore ZuelPay order commit failed:', err);
-        showToast(formatFirebaseError(err, 'Order saved locally; Firestore sync failed.'));
+        console.error('Razorpay verification failed:', err);
+        hideRazorpayProcessingOverlay();
+        const msg = err && err.message ? err.message : 'Payment verification failed.';
+        if (isWalletTopUp) {
+          walletTopUpError = msg;
+          if (state.view === 'login') renderMain();
+        }
+        showToast(msg);
+      } finally {
+        isVerifyingRazorpay = false;
       }
     }
+  });
 
-    const activeUid = paidOrder.uid || getActiveUserUid();
-    state.orders = [
-      paidOrder,
-      ...state.orders.filter((o) => o && o.uid === activeUid && o.id !== paidOrder.id)
-    ];
-    state.cart = {};
-    saveState();
-
-    zuelpaySuccessInfo = { paymentMethod: paymentMethodLabel };
-    zuelpayModalStage = 'success';
-    renderZuelPayModal();
-
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    closeZuelPayModal();
-    navigate('orders');
-    showToast(`Order #${paidOrder.id} confirmed! Being prepared now.`);
-  } catch (err) {
-    console.error('ZuelPay confirmation failed:', err);
-    isConfirmingZuelPay = false;
-    zuelpayModalStage = 'checkout';
-    if (zuelpayModalTab === 'card') {
-      zuelpayCardError = err && err.message ? err.message : 'Payment confirmation failed.';
-    } else {
-      showToast(err && err.message ? err.message : 'Payment confirmation failed.');
+  rzp.on('payment.failed', (resp) => {
+    const desc =
+      (resp && resp.error && (resp.error.description || resp.error.reason)) ||
+      'Razorpay payment failed. Please try again.';
+    console.warn('Razorpay payment.failed:', resp && resp.error ? resp.error : resp);
+    if (isWalletTopUp) {
+      walletTopUpError = desc;
+      if (state.view === 'login') renderMain();
     }
-    renderZuelPayModal();
-    startZuelPayCountdown();
-  }
+    showToast(desc);
+  });
+
+  rzp.open();
 }
 
 async function placePrepaidOrder() {
@@ -2840,10 +2421,10 @@ async function placePrepaidOrder() {
     return;
   }
   const total = items.reduce((sum, i) => sum + i.price * i.qty, 0);
-  const activePayMethod = state.paymentMethod === 'wallet' ? 'wallet' : 'zuelpay';
+  const activePayMethod = state.paymentMethod === 'wallet' ? 'wallet' : 'razorpay';
 
   if (activePayMethod === 'wallet' && state.user.balance < total) {
-    showToast('Insufficient wallet balance. Add money to Wallet or pay via ZuelPay.');
+    showToast('Insufficient wallet balance. Add money to Wallet or pay via Razorpay.');
     return;
   }
 
@@ -2874,68 +2455,25 @@ async function placePrepaidOrder() {
     items: items.map((i) => ({ name: i.name, qty: i.qty, price: i.price }))
   };
 
-  if (activePayMethod === 'zuelpay') {
-    let session = null;
+  if (activePayMethod === 'razorpay') {
     try {
-      const response = await fetch(`${API_BASE_URL}/api/zuelpay-initiate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          orderId: token,
-          amount: total,
-          total,
-          currency: 'INR',
-          paymentMethod: 'upi',
-          upiApp: state.upiApp || 'UPI',
-          upiId: state.upiId,
-          customer: {
-            uid: firebaseUid,
-            campusId: state.user.campusId,
-            name: state.user.name,
-            email: state.user.email
-          },
-          items: orderDraft.items,
-          slotLabel: estimate.slotLabel,
-          counter
-        })
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.ok) {
-        throw new Error(data.error || 'Failed to initiate ZuelPay checkout.');
-      }
-      session = data;
-    } catch (err) {
-      // Graceful fallback if deployed statically without the Node backend running
-      const fallbackParams = new URLSearchParams({
-        pa: 'svescanteen@zuelpay',
-        pn: 'Canoe and Cuisine SVES',
-        tr: token,
-        tn: `Campus Canteen Order ${token}`,
-        am: Number(total).toFixed(2),
-        cu: 'INR'
-      });
-      const deepLink = `upi://pay?${fallbackParams.toString()}`;
-      session = {
-        ok: true,
-        sessionId: `ZP-${Date.now().toString(36).toUpperCase()}`,
-        referenceId: token,
-        orderId: token,
-        amount: total,
-        currency: 'INR',
-        paymentMethod: 'upi',
-        upiApp: state.upiApp || 'UPI',
+      await launchRazorpayCheckout({
         purpose: 'order',
-        merchantVpa: 'svescanteen@zuelpay',
-        upiDeepLink: deepLink,
-        appIntentUrl: deepLink,
-        expiresAt: Date.now() + 5 * 60 * 1000
-      };
-      console.warn('ZuelPay backend unreachable, using client fallback:', err && err.message ? err.message : err);
+        amount: total,
+        uid: firebaseUid,
+        campusId: state.user.campusId,
+        email: state.user.email,
+        name: state.user.name,
+        orderDraft
+      });
+      closeTray();
+    } catch (err) {
+      console.error('Failed to launch Razorpay order checkout:', err);
+      showToast(err && err.message ? err.message : 'Could not open Razorpay checkout.');
+    } finally {
+      isProcessingPayment = false;
+      if (trayOpen) renderTray();
     }
-
-    isProcessingPayment = false;
-    closeTray();
-    openZuelPayModal(orderDraft, session);
     return;
   }
 
@@ -3224,48 +2762,6 @@ document.addEventListener('click', (e) => {
     return;
   }
 
-  if (
-    e.target.id === 'close-zuelpay-modal-btn' ||
-    e.target.id === 'zuelpay-modal-backdrop'
-  ) {
-    if (!isConfirmingZuelPay) closeZuelPayModal();
-    return;
-  }
-
-  const zuelpayTabBtn = e.target.closest('[data-zuelpay-tab]');
-  if (zuelpayTabBtn && !isConfirmingZuelPay) {
-    zuelpayModalTab = zuelpayTabBtn.dataset.zuelpayTab === 'card' ? 'card' : 'upi';
-    zuelpayCardError = '';
-    renderZuelPayModal();
-    return;
-  }
-
-  if (e.target.id === 'zuelpay-verify-vpa-btn') {
-    verifyZuelPayVpa();
-    return;
-  }
-
-  if (e.target.id === 'zuelpay-upi-pay-btn') {
-    const vpaInput = document.getElementById('zuelpay-vpa-input');
-    const typedVpa = vpaInput ? vpaInput.value.trim() : '';
-    if (typedVpa && (!zuelpayVpaStatus || zuelpayVpaStatus.state !== 'verified')) {
-      if (!/^[a-z0-9._-]{2,256}@[a-z0-9.-]{2,64}$/i.test(typedVpa)) {
-        zuelpayVpaStatus = {
-          state: 'error',
-          vpa: typedVpa,
-          message: 'Please enter a valid UPI ID or verify it before paying.'
-        };
-        renderZuelPayModal();
-        return;
-      }
-    }
-    const label = typedVpa
-      ? `ZuelPay · UPI (${typedVpa})`
-      : `ZuelPay · ${(activeZuelPayCheckout && activeZuelPayCheckout.session.upiApp) || 'UPI'}`;
-    confirmZuelPayPayment({ paymentMethodLabel: label });
-    return;
-  }
-
   const walletChipBtn = e.target.closest('[data-wallet-chip]');
   if (walletChipBtn) {
     const amt = Number(walletChipBtn.dataset.walletChip);
@@ -3353,24 +2849,6 @@ document.addEventListener('input', (e) => {
     document.querySelectorAll('[data-wallet-chip]').forEach((chip) => {
       chip.classList.toggle('active', Number(chip.dataset.walletChip) === walletTopUpAmount);
     });
-  } else if (e.target.id === 'zuelpay-vpa-input') {
-    state.upiId = e.target.value;
-    if (zuelpayVpaStatus && zuelpayVpaStatus.state !== 'idle') {
-      zuelpayVpaStatus = { state: 'idle', vpa: e.target.value };
-      const existingBadge = document.querySelector('.zp-vpa-badge');
-      if (existingBadge) existingBadge.remove();
-    }
-    saveState();
-  } else if (e.target.id === 'zuelpay-card-number') {
-    const formatted = formatCardNumber(e.target.value);
-    e.target.value = formatted;
-    const digits = formatted.replace(/\D/g, '');
-    const brandBadge = document.getElementById('zuelpay-card-brand-badge');
-    if (brandBadge) {
-      brandBadge.textContent = digits.length > 0 ? detectCardBrand(digits) : 'Card';
-    }
-  } else if (e.target.id === 'zuelpay-card-expiry') {
-    e.target.value = formatCardExpiry(e.target.value);
   }
 });
 
@@ -3674,47 +3152,6 @@ document.addEventListener('submit', async (e) => {
       isAuthSubmitting = false;
       if (state.view === 'forgot') renderMain();
     }
-  } else if (e.target.id === 'zuelpay-card-form') {
-    e.preventDefault();
-    if (isConfirmingZuelPay) return;
-    const cardInput = document.getElementById('zuelpay-card-number');
-    const nameInput = document.getElementById('zuelpay-card-name');
-    const expiryInput = document.getElementById('zuelpay-card-expiry');
-    const cvvInput = document.getElementById('zuelpay-card-cvv');
-
-    const rawDigits = String(cardInput ? cardInput.value : '').replace(/\D/g, '');
-    const holderName = String(nameInput ? nameInput.value : '').trim();
-    const expiryVal = String(expiryInput ? expiryInput.value : '').trim();
-    const cvvVal = String(cvvInput ? cvvInput.value : '').replace(/\D/g, '');
-
-    if (!luhnCheck(rawDigits)) {
-      zuelpayCardError = 'Please enter a valid 13–19 digit debit or credit card number.';
-      renderZuelPayModal();
-      return;
-    }
-    if (holderName.length < 2) {
-      zuelpayCardError = 'Please enter the cardholder name as shown on the card.';
-      renderZuelPayModal();
-      return;
-    }
-    if (!validateCardExpiry(expiryVal)) {
-      zuelpayCardError = 'Please enter a valid future expiry date (MM/YY).';
-      renderZuelPayModal();
-      return;
-    }
-    if (!/^\d{3,4}$/.test(cvvVal)) {
-      zuelpayCardError = 'Please enter a valid 3 or 4 digit CVV.';
-      renderZuelPayModal();
-      return;
-    }
-
-    const brand = detectCardBrand(rawDigits);
-    const last4 = rawDigits.slice(-4);
-    if (cardInput) cardInput.value = '';
-    if (cvvInput) cvvInput.value = '';
-    zuelpayCardError = '';
-
-    confirmZuelPayPayment({ paymentMethodLabel: `ZuelPay · ${brand} •••• ${last4}` });
   } else if (e.target.id === 'contact-inquiry-form') {
     e.preventDefault();
     contactTicketId = `INQ-${Math.floor(100 + Math.random() * 899)}`;
@@ -3728,7 +3165,6 @@ document.addEventListener('keydown', (e) => {
     if (activeDishModalId) closeDishModal();
     if (activeInfoTopic) closeInfoModal();
     if (activeQrOrderId) closeQrModal();
-    if (activeZuelPayCheckout && !isConfirmingZuelPay) closeZuelPayModal();
     if (trayOpen) closeTray();
   }
 });

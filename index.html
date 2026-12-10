@@ -10,7 +10,7 @@
     href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,500;9..40,600;9..40,700&family=Inter:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=2.0.11" />
+  <link rel="stylesheet" href="./styles.css?v=2.0.12" />
 </head>
 <body>
   <!-- Interactive Modern Mesh Gradient Background -->
@@ -101,17 +101,12 @@
     <div class="modal-card qr-modal-card" id="qr-modal-content"></div>
   </div>
 
-  <!-- ZuelPay Overlay Transaction Portal Modal -->
-  <div id="zuelpay-modal-backdrop" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="zuelpay-modal-title">
-    <div class="modal-card qr-modal-card zuelpay-modal-card" id="zuelpay-modal-content"></div>
-  </div>
-
   <!-- Prepaid Order Tray & Online Payment Drawer -->
   <div id="tray-backdrop" class="drawer-backdrop" aria-hidden="true">
     <aside class="tray-drawer" role="dialog" aria-modal="true" aria-label="Prepaid Order Schedule & Payment">
       <div class="drawer-header">
         <div>
-          <p class="eyebrow">ZUELPAY PREPAID CHECKOUT</p>
+          <p class="eyebrow">RAZORPAY PREPAID CHECKOUT</p>
           <h2>Schedule &amp; Pay</h2>
         </div>
         <button id="close-tray-btn" class="icon-btn" aria-label="Close tray">✕</button>
@@ -120,14 +115,15 @@
     </aside>
   </div>
 
-  <!-- Full-Screen Glassmorphism Wallet Top-Up Processing Overlay -->
-  <div id="wallet-processing-overlay" class="glass-processing-overlay" aria-hidden="true" role="dialog" aria-modal="true" aria-label="Processing ZuelPay Wallet Top-Up">
+  <!-- Full-Screen Glassmorphism Payment Verification Overlay -->
+  <div id="wallet-processing-overlay" class="glass-processing-overlay" aria-hidden="true" role="dialog" aria-modal="true" aria-label="Verifying Razorpay Payment">
     <div class="glass-processing-card" id="wallet-processing-content"></div>
   </div>
 
   <!-- Toast Notification -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=2.0.11"></script>
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+  <script type="module" src="./app.js?v=2.0.12"></script>
 </body>
 </html>
