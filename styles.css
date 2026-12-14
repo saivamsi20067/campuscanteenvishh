@@ -3147,9 +3147,23 @@ h1, h2, h3, h4 {
   text-decoration: underline;
 }
 
+/* Official Indian Rupee (U+20B9) glyph override: PT Sans draws U+20B9 like a Ruble/Peso P-bar glyph */
+@font-face {
+  font-family: "RupeeINR";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src:
+    local("Kohinoor Devanagari"),
+    local("Devanagari Sangam MN"),
+    local("Arial Unicode MS"),
+    url("https://fonts.gstatic.com/l/font?kit=o-0bIpQlx3QUlC5A4PNB6Ryti20_6n1iPHjc1azXvFujBS6fCZk&skey=2b960fe17823056f&v=v42") format("woff2");
+  unicode-range: U+20B9;
+}
+
 .kitchen-page {
-  --font-display: "PT Sans", "DM Sans", "Inter", sans-serif;
-  --font-sans: "PT Sans", "Inter", sans-serif;
+  --font-display: "Noto Sans", "RupeeINR", "PT Sans", "DM Sans", "Inter", sans-serif;
+  --font-sans: "Noto Sans", "RupeeINR", "PT Sans", "Inter", sans-serif;
 }
 
 .kitchen-header-inner {
