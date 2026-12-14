@@ -41,7 +41,7 @@ let isUnlocked = false;
 let isSubmittingPin = false;
 let pinDraft = '';
 let pinError = '';
-let activeTab = 'incoming';
+let activeHistoryTab = 'pickedup';
 let orders = [];
 let unsubscribeOrders = null;
 let unsubscribeKitchenSettings = null;
@@ -80,6 +80,8 @@ const SCAN_COOLDOWN_MS = 3000;
 let audioCtx = null;
 let masterCompressor = null;
 let masterAudioGain = null;
+let bellAudioEl = null;
+let bellBlobUrl = '';
 
 function getStartOfTodayMs() {
   const now = new Date();
@@ -165,8 +167,80 @@ function showToast(message) {
 }
 
 // ==========================================
-// Loud Web Audio Engine (Safari & Chrome)
+// Loud Web Audio Engine (Safari, Chrome & Brave)
 // ==========================================
+function ensureBellAudioFallbackEl() {
+  if (bellAudioEl) return bellAudioEl;
+  try {
+    const sampleRate = 22050;
+    const durationSec = 0.85;
+    const totalSamples = Math.floor(sampleRate * durationSec);
+    const buffer = new ArrayBuffer(44 + totalSamples * 2);
+    const view = new DataView(buffer);
+
+    const writeStr = (offset, str) => {
+      for (let i = 0; i < str.length; i += 1) {
+        view.setUint8(offset + i, str.charCodeAt(i));
+      }
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + totalSamples * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, totalSamples * 2, true);
+
+    const notes = [
+      { freq: 880, start: 0.0, dur: 0.34 },
+      { freq: 1175, start: 0.19, dur: 0.36 },
+      { freq: 1568, start: 0.38, dur: 0.45 }
+    ];
+
+    for (let i = 0; i < totalSamples; i += 1) {
+      const t = i / sampleRate;
+      let sample = 0;
+      for (const n of notes) {
+        if (t >= n.start && t <= n.start + n.dur) {
+          const dt = t - n.start;
+          const env = Math.min(1, dt / 0.012) * Math.exp(-5.8 * dt);
+          sample += env * (0.62 * Math.sin(2 * Math.PI * n.freq * dt) + 0.25 * Math.sin(2 * Math.PI * n.freq * 2 * dt));
+        }
+      }
+      const clamped = Math.max(-0.92, Math.min(0.92, sample * 0.85));
+      view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
+    }
+
+    bellBlobUrl = URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+    bellAudioEl = new Audio(bellBlobUrl);
+    bellAudioEl.preload = 'auto';
+    bellAudioEl.volume = 1.0;
+    return bellAudioEl;
+  } catch {
+    return null;
+  }
+}
+
+function playWavBellFallback() {
+  if (!soundEnabled) return;
+  try {
+    const el = ensureBellAudioFallbackEl();
+    if (!el) return;
+    el.muted = false;
+    el.volume = 1.0;
+    el.currentTime = 0;
+    el.play().catch(() => {});
+  } catch {
+    // Ignore HTML5 audio fallback error
+  }
+}
+
 function ensureAudioGraph() {
   const AudioCtor = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtor) return null;
@@ -177,12 +251,13 @@ function ensureAudioGraph() {
     };
   }
   if (!masterCompressor || masterCompressor.context !== audioCtx) {
+    // Gentle peak limiter (-3 dBFS) so loud bell preserves full 0.85 gain without crushing volume
     masterCompressor = audioCtx.createDynamicsCompressor();
-    masterCompressor.threshold.setValueAtTime(-18, audioCtx.currentTime);
-    masterCompressor.knee.setValueAtTime(18, audioCtx.currentTime);
-    masterCompressor.ratio.setValueAtTime(8, audioCtx.currentTime);
-    masterCompressor.attack.setValueAtTime(0.003, audioCtx.currentTime);
-    masterCompressor.release.setValueAtTime(0.15, audioCtx.currentTime);
+    masterCompressor.threshold.setValueAtTime(-3, audioCtx.currentTime);
+    masterCompressor.knee.setValueAtTime(6, audioCtx.currentTime);
+    masterCompressor.ratio.setValueAtTime(4, audioCtx.currentTime);
+    masterCompressor.attack.setValueAtTime(0.002, audioCtx.currentTime);
+    masterCompressor.release.setValueAtTime(0.12, audioCtx.currentTime);
 
     masterAudioGain = audioCtx.createGain();
     masterAudioGain.gain.setValueAtTime(0.85, audioCtx.currentTime);
@@ -198,24 +273,68 @@ function getAudioOutputNode() {
   return masterCompressor || (ctx ? ctx.destination : null);
 }
 
-async function unlockAudioContext() {
+function unlockAudioContext() {
   try {
     const ctx = ensureAudioGraph();
-    if (!ctx) return;
-    if (ctx.state !== 'running') {
-      await ctx.resume().catch(() => {});
+    if (ctx && ctx.state !== 'running') {
+      const resumePromise = ctx.resume();
+      if (resumePromise && typeof resumePromise.then === 'function') {
+        resumePromise
+          .then(() => {
+            updateHeaderControls();
+          })
+          .catch(() => {});
+      }
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime);
+      osc.stop(ctx.currentTime + 0.02);
     }
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(ctx.currentTime);
-    osc.stop(ctx.currentTime + 0.02);
+    const el = ensureBellAudioFallbackEl();
+    if (el && el.paused && !el._unlocked) {
+      el.muted = true;
+      el.play()
+        .then(() => {
+          el.pause();
+          el.currentTime = 0;
+          el.muted = false;
+          el._unlocked = true;
+        })
+        .catch(() => {
+          el.muted = false;
+        });
+    }
     updateHeaderControls();
   } catch {
     // Ignore browser audio errors
   }
+}
+
+function scheduleBellNotes(ctx, output) {
+  const base = ctx.currentTime + 0.01;
+  // Loud 3-note ascending bell (880Hz -> 1175Hz -> 1568Hz) routed through DynamicsCompressorNode (0.85 gain)
+  const notes = [880, 1175, 1568];
+  const stepOffsets = [0, 0.19, 0.38];
+
+  notes.forEach((freq, idx) => {
+    const startAt = base + stepOffsets[idx];
+    [1, 2].forEach((harmonic, hIdx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = hIdx === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq * harmonic, startAt);
+      gain.gain.setValueAtTime(0.001, startAt);
+      gain.gain.linearRampToValueAtTime(hIdx === 0 ? 0.78 : 0.32, startAt + 0.014);
+      gain.gain.exponentialRampToValueAtTime(0.001, startAt + 0.42);
+      osc.connect(gain);
+      gain.connect(output);
+      osc.start(startAt);
+      osc.stop(startAt + 0.44);
+    });
+  });
 }
 
 function playLoudKitchenBell() {
@@ -223,34 +342,29 @@ function playLoudKitchenBell() {
   try {
     const ctx = ensureAudioGraph();
     const output = getAudioOutputNode();
-    if (!ctx || !output) return;
-    if (ctx.state !== 'running') {
-      ctx.resume().then(() => updateHeaderControls()).catch(() => {});
+    if (!ctx || !output) {
+      playWavBellFallback();
+      return;
     }
-
-    const base = ctx.currentTime;
-    // 3-note ascending kitchen bell (880Hz -> 1175Hz -> 1568Hz) routed through DynamicsCompressorNode (0.85 master gain)
-    const notes = [880, 1175, 1568];
-    const stepOffsets = [0, 0.19, 0.38];
-
-    notes.forEach((freq, idx) => {
-      const startAt = base + stepOffsets[idx];
-      [1, 2].forEach((harmonic, hIdx) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = hIdx === 0 ? 'triangle' : 'sine';
-        osc.frequency.setValueAtTime(freq * harmonic, startAt);
-        gain.gain.setValueAtTime(0.001, startAt);
-        gain.gain.exponentialRampToValueAtTime(hIdx === 0 ? 0.72 : 0.34, startAt + 0.015);
-        gain.gain.exponentialRampToValueAtTime(0.001, startAt + 0.42);
-        osc.connect(gain);
-        gain.connect(output);
-        osc.start(startAt);
-        osc.stop(startAt + 0.44);
+    if (ctx.state === 'running') {
+      scheduleBellNotes(ctx, output);
+      return;
+    }
+    ctx
+      .resume()
+      .then(() => {
+        updateHeaderControls();
+        if (ctx.state === 'running') {
+          scheduleBellNotes(ctx, output);
+        } else {
+          playWavBellFallback();
+        }
+      })
+      .catch(() => {
+        playWavBellFallback();
       });
-    });
   } catch {
-    // Ignore audio context block
+    playWavBellFallback();
   }
 }
 
@@ -280,21 +394,24 @@ function playQrSuccessChime() {
     const ctx = ensureAudioGraph();
     const output = getAudioOutputNode();
     if (!ctx || !output) return;
-    if (ctx.state !== 'running') ctx.resume().catch(() => {});
-    const now = ctx.currentTime;
-    [880, 1175, 1568].forEach((freq, i) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + i * 0.08);
-      gain.gain.setValueAtTime(0.001, now + i * 0.08);
-      gain.gain.exponentialRampToValueAtTime(0.55, now + i * 0.08 + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.08 + 0.24);
-      osc.connect(gain);
-      gain.connect(output);
-      osc.start(now + i * 0.08);
-      osc.stop(now + i * 0.08 + 0.26);
-    });
+    const trigger = () => {
+      const now = ctx.currentTime + 0.01;
+      [880, 1175, 1568].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + i * 0.08);
+        gain.gain.setValueAtTime(0.001, now + i * 0.08);
+        gain.gain.linearRampToValueAtTime(0.65, now + i * 0.08 + 0.014);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.08 + 0.24);
+        osc.connect(gain);
+        gain.connect(output);
+        osc.start(now + i * 0.08);
+        osc.stop(now + i * 0.08 + 0.26);
+      });
+    };
+    if (ctx.state === 'running') trigger();
+    else ctx.resume().then(trigger).catch(() => {});
   } catch { }
 }
 
@@ -304,25 +421,28 @@ function playQrBlockedBuzz() {
     const ctx = ensureAudioGraph();
     const output = getAudioOutputNode();
     if (!ctx || !output) return;
-    if (ctx.state !== 'running') ctx.resume().catch(() => {});
-    const now = ctx.currentTime;
-    [220, 175].forEach((freq, i) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(freq, now + i * 0.18);
-      gain.gain.setValueAtTime(0.001, now + i * 0.18);
-      gain.gain.exponentialRampToValueAtTime(0.45, now + i * 0.18 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.18 + 0.2);
-      osc.connect(gain);
-      gain.connect(output);
-      osc.start(now + i * 0.18);
-      osc.stop(now + i * 0.18 + 0.22);
-    });
+    const trigger = () => {
+      const now = ctx.currentTime + 0.01;
+      [220, 175].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now + i * 0.18);
+        gain.gain.setValueAtTime(0.001, now + i * 0.18);
+        gain.gain.linearRampToValueAtTime(0.5, now + i * 0.18 + 0.018);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.18 + 0.2);
+        osc.connect(gain);
+        gain.connect(output);
+        osc.start(now + i * 0.18);
+        osc.stop(now + i * 0.18 + 0.22);
+      });
+    };
+    if (ctx.state === 'running') trigger();
+    else ctx.resume().then(trigger).catch(() => {});
   } catch { }
 }
 
-// Unlock audio on any pointerdown or click anywhere on the page
+// Unlock audio synchronously on any pointerdown or click anywhere on the page
 document.addEventListener(
   'pointerdown',
   () => {
@@ -1179,12 +1299,13 @@ function renderNewOrderAlertModal() {
     <div class="kitchen-alert-header">
       <div>
         <span class="kitchen-ringing-pill">🔔 New Order Received!</span>
-        <div>
+        <div class="kitchen-card-identity" style="margin-top: 10px;">
           <span id="kitchen-new-order-title" class="kitchen-token-badge">#${escapeHtml(order.id)}</span>
+          <div class="kitchen-student-meta">
+            <div class="kitchen-student-name" style="color: #ffffff;">${escapeHtml(studentName)}</div>
+            <div class="kitchen-student-roll" style="color: #fed7aa;">Roll No: <strong>${escapeHtml(rollNumber)}</strong></div>
+          </div>
         </div>
-        <p class="kitchen-student-meta" style="color: #fed7aa; margin: 6px 0 0;">
-          <strong>${escapeHtml(studentName)}</strong> · Roll No: <strong>${escapeHtml(rollNumber)}</strong>
-        </p>
       </div>
       <div style="text-align: right;">
         <div class="kitchen-alert-amount">${formatMoney(total)}</div>
@@ -1568,6 +1689,126 @@ function renderLoginGate() {
   `;
 }
 
+function renderKitchenOrderCard(order) {
+  const stage = normalizeKitchenStage(order);
+  const createdMs = getOrderCreatedMs(order);
+  const { studentName, rollNumber } = getStudentDisplay(order);
+  const items = Array.isArray(order.items) ? order.items : [];
+  const total = getOrderTotal(order);
+  const prepMins = getOrderPrepMinutes(order);
+  const draftPrep = draftPrepMinutesByOrder.get(order.id) ?? prepMins;
+  const estReadyMs = getOrderEstimatedReadyMs(order);
+  const isBusy = updatingOrderIds.has(order.id);
+
+  const statusBadgeText =
+    stage === 'incoming'
+      ? 'Order Confirmed'
+      : stage === 'preparing'
+        ? 'Being Prepared'
+        : stage === 'ready'
+          ? 'Order Ready'
+          : stage === 'cancelled'
+            ? order.status
+            : 'Picked Up';
+  const statusBadgeClass =
+    stage === 'incoming'
+      ? 'paid'
+      : stage === 'preparing'
+        ? 'preparing'
+        : stage === 'ready'
+          ? 'ready'
+          : stage === 'pickedup'
+            ? 'approved'
+            : '';
+
+  return `
+    <article class="order-card kitchen-order-card">
+      <div class="order-card-head">
+        <div class="kitchen-card-identity">
+          <span class="kitchen-token-badge">#${escapeHtml(order.id)}</span>
+          <div class="kitchen-student-meta">
+            <div class="kitchen-student-name">${escapeHtml(studentName)}</div>
+            <div class="kitchen-student-roll">Roll No: <strong>${escapeHtml(rollNumber)}</strong></div>
+          </div>
+        </div>
+        <span class="status-pill ${statusBadgeClass}" ${stage === 'cancelled' ? 'style="background: #FEE2E2; color: #DC2626; border: 1px solid #DC2626; font-weight: 700;"' : ''}>${escapeHtml(statusBadgeText)}</span>
+      </div>
+
+      <div class="kitchen-order-submeta">
+        <span>Placed: <strong>${formatClock(createdMs)}</strong></span>
+        <span>·</span>
+        <span>${escapeHtml(order.slotLabel || 'ASAP')}</span>
+        <span>·</span>
+        <span>${escapeHtml(order.counter || 'Counter A · Lake View')}</span>
+      </div>
+
+      <ul class="order-items-list kitchen-items-list">
+        ${items
+          .map(
+            (item) => `
+            <li>
+              <span class="kitchen-item-name"><strong>${Number(item.qty) || 1}×</strong> ${escapeHtml(item.name)}</span>
+              <span class="kitchen-item-line-total">${formatMoney((Number(item.price) || 0) * (Number(item.qty) || 1))}</span>
+            </li>
+          `
+          )
+          .join('')}
+      </ul>
+
+      ${renderPaymentBadge(order)}
+
+      ${stage === 'preparing'
+        ? `
+          <div class="kitchen-inline-prep-box">
+            <div class="kitchen-inline-prep-head">
+              <span>Approx. ~<strong>${prepMins} mins</strong> · Est. Ready <strong>${formatClock(estReadyMs)}</strong></span>
+              <span class="kitchen-approx-note">Approximate time only</span>
+            </div>
+            <div class="kitchen-inline-prep-controls">
+              <button type="button" class="kitchen-mini-step" data-card-prep-delta="-5" data-order-id="${escapeHtml(order.id)}" ${isBusy ? 'disabled' : ''}>−5m</button>
+              <button type="button" class="kitchen-mini-step" data-card-prep-delta="5" data-order-id="${escapeHtml(order.id)}" ${isBusy ? 'disabled' : ''}>+5m</button>
+              <button type="button" class="kitchen-mini-step" data-card-prep-delta="10" data-order-id="${escapeHtml(order.id)}" ${isBusy ? 'disabled' : ''}>+10m</button>
+              <input
+                id="prep-input-${escapeHtml(order.id)}"
+                class="text-input kitchen-prep-num"
+                type="number"
+                min="1"
+                max="180"
+                value="${draftPrep}"
+                ${isBusy ? 'disabled' : ''}
+              />
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                data-update-card-prep="${escapeHtml(order.id)}"
+                ${isBusy ? 'disabled' : ''}
+              >
+                Update Approx. Time
+              </button>
+            </div>
+          </div>
+        `
+        : stage === 'cancelled'
+          ? `
+            <div class="kitchen-cancelled-note">
+              <strong>Reason:</strong> ${escapeHtml(order.cancelReason || 'Cancelled by canteen')}
+              ${order.refundStatus === 'refunded' ? ` · <strong>Refunded:</strong> ${formatMoney(order.refundAmount || total)} (${escapeHtml(order.refundId || 'Credited')})` : ''}
+            </div>
+          `
+          : ''
+      }
+
+      <div class="kitchen-card-footer">
+        <div class="kitchen-order-total">
+          <span>Order Total</span>
+          <strong>${formatMoney(total)}</strong>
+        </div>
+        ${renderCardActions(order, stage)}
+      </div>
+    </article>
+  `;
+}
+
 function renderDashboard() {
   const startOfToday = getStartOfTodayMs();
   const todaysOrders = orders.filter((o) => getOrderCreatedMs(o) >= startOfToday);
@@ -1590,15 +1831,18 @@ function renderDashboard() {
   const activeInKitchenCount = grouped.incoming.length + grouped.preparing.length;
   const readyCount = grouped.ready.length;
 
-  const tabs = [
-    { id: 'incoming', label: 'Incoming', count: grouped.incoming.length },
-    { id: 'preparing', label: 'Preparing', count: grouped.preparing.length },
-    { id: 'ready', label: 'Ready for Pickup', count: grouped.ready.length },
+  const lanes = [
+    { id: 'incoming', label: 'Incoming', orders: grouped.incoming, empty: 'No incoming orders right now.' },
+    { id: 'preparing', label: 'Preparing', orders: grouped.preparing, empty: 'No orders currently preparing.' },
+    { id: 'ready', label: 'Ready for Pickup', orders: grouped.ready, empty: 'No orders waiting at counter.' }
+  ];
+
+  const historyTabs = [
     { id: 'pickedup', label: 'Picked Up', count: grouped.pickedup.length },
     { id: 'cancelled', label: 'Rejected / Cancelled', count: grouped.cancelled.length }
   ];
 
-  const currentOrders = grouped[activeTab] || [];
+  const historyOrders = grouped[activeHistoryTab] || [];
 
   return `
     <div class="menu-header-bar kitchen-top-bar">
@@ -1631,15 +1875,35 @@ function renderDashboard() {
       </div>
     </section>
 
-    <div class="kitchen-tabs-bar" role="tablist" aria-label="Order queue stages">
-      ${tabs
+    <section class="kitchen-lanes-grid" aria-label="Side-by-side active kitchen lanes">
+      ${lanes
+        .map(
+          (lane) => `
+          <div class="kitchen-lane" data-lane-id="${lane.id}">
+            <div class="kitchen-lane-head is-${lane.id}">
+              <span>${lane.label}</span>
+              <span class="kitchen-lane-count">${lane.orders.length}</span>
+            </div>
+            <div class="kitchen-lane-scroll" data-lane-scroll="${lane.id}">
+              ${lane.orders.length === 0
+                ? `<div class="kitchen-lane-empty">${lane.empty}</div>`
+                : lane.orders.map((ord) => renderKitchenOrderCard(ord)).join('')}
+            </div>
+          </div>
+        `
+        )
+        .join('')}
+    </section>
+
+    <div class="kitchen-tabs-bar" role="tablist" aria-label="Completed and cancelled orders">
+      ${historyTabs
         .map(
           (tab) => `
           <button
             type="button"
             role="tab"
-            aria-selected="${activeTab === tab.id ? 'true' : 'false'}"
-            class="kitchen-tab-btn ${activeTab === tab.id ? 'active' : ''}"
+            aria-selected="${activeHistoryTab === tab.id ? 'true' : 'false'}"
+            class="kitchen-tab-btn ${activeHistoryTab === tab.id ? 'active' : ''}"
             data-kitchen-tab="${tab.id}"
           >
             <span>${tab.label}</span>
@@ -1650,135 +1914,16 @@ function renderDashboard() {
         .join('')}
     </div>
 
-    ${currentOrders.length === 0
+    ${historyOrders.length === 0
       ? `
         <div class="empty-state">
-          <h3>No orders in "${escapeHtml((tabs.find((t) => t.id === activeTab) || {}).label || activeTab)}"</h3>
-          <p>Incoming prepaid orders will trigger a loud chime and popup automatically.</p>
+          <h3>No orders in "${escapeHtml((historyTabs.find((t) => t.id === activeHistoryTab) || {}).label || activeHistoryTab)}"</h3>
+          <p>Completed handovers and refunded orders will appear here.</p>
         </div>
       `
       : `
         <div class="kitchen-orders-grid">
-          ${currentOrders
-            .map((order) => {
-              const stage = normalizeKitchenStage(order);
-              const createdMs = getOrderCreatedMs(order);
-              const { studentName, rollNumber } = getStudentDisplay(order);
-              const items = Array.isArray(order.items) ? order.items : [];
-              const total = getOrderTotal(order);
-              const prepMins = getOrderPrepMinutes(order);
-              const draftPrep = draftPrepMinutesByOrder.get(order.id) ?? prepMins;
-              const estReadyMs = getOrderEstimatedReadyMs(order);
-              const isBusy = updatingOrderIds.has(order.id);
-
-              const statusBadgeText =
-                stage === 'incoming'
-                  ? 'Order Confirmed'
-                  : stage === 'preparing'
-                    ? 'Being Prepared'
-                    : stage === 'ready'
-                      ? 'Order Ready'
-                      : stage === 'cancelled'
-                        ? order.status
-                        : 'Picked Up';
-              const statusBadgeClass =
-                stage === 'incoming'
-                  ? 'paid'
-                  : stage === 'preparing'
-                    ? 'preparing'
-                    : stage === 'ready'
-                      ? 'ready'
-                      : stage === 'pickedup'
-                        ? 'approved'
-                        : '';
-
-              return `
-                <article class="order-card kitchen-order-card">
-                  <div class="order-card-head">
-                    <div>
-                      <div class="kitchen-token-badge">#${escapeHtml(order.id)}</div>
-                      <div class="kitchen-student-meta">
-                        <strong>${escapeHtml(studentName)}</strong> · Roll No: <strong>${escapeHtml(rollNumber)}</strong>
-                      </div>
-                    </div>
-                    <span class="status-pill ${statusBadgeClass}" ${stage === 'cancelled' ? 'style="background: #FEE2E2; color: #DC2626; border: 1px solid #DC2626; font-weight: 700;"' : ''}>${escapeHtml(statusBadgeText)}</span>
-                  </div>
-
-                  <div class="kitchen-order-submeta">
-                    <span>Placed: <strong>${formatClock(createdMs)}</strong></span>
-                    <span>·</span>
-                    <span>${escapeHtml(order.slotLabel || 'ASAP')}</span>
-                    <span>·</span>
-                    <span>${escapeHtml(order.counter || 'Counter A · Lake View')}</span>
-                  </div>
-
-                  <ul class="order-items-list kitchen-items-list">
-                    ${items
-                      .map(
-                        (item) => `
-                        <li>
-                          <span class="kitchen-item-name"><strong>${Number(item.qty) || 1}×</strong> ${escapeHtml(item.name)}</span>
-                          <span class="kitchen-item-line-total">${formatMoney((Number(item.price) || 0) * (Number(item.qty) || 1))}</span>
-                        </li>
-                      `
-                      )
-                      .join('')}
-                  </ul>
-
-                  ${renderPaymentBadge(order)}
-
-                  ${stage === 'preparing'
-                    ? `
-                      <div class="kitchen-inline-prep-box">
-                        <div class="kitchen-inline-prep-head">
-                          <span>Approx. ~<strong>${prepMins} mins</strong> · Est. Ready <strong>${formatClock(estReadyMs)}</strong></span>
-                          <span class="kitchen-approx-note">Approximate time only</span>
-                        </div>
-                        <div class="kitchen-inline-prep-controls">
-                          <button type="button" class="kitchen-mini-step" data-card-prep-delta="-5" data-order-id="${escapeHtml(order.id)}" ${isBusy ? 'disabled' : ''}>−5m</button>
-                          <button type="button" class="kitchen-mini-step" data-card-prep-delta="5" data-order-id="${escapeHtml(order.id)}" ${isBusy ? 'disabled' : ''}>+5m</button>
-                          <button type="button" class="kitchen-mini-step" data-card-prep-delta="10" data-order-id="${escapeHtml(order.id)}" ${isBusy ? 'disabled' : ''}>+10m</button>
-                          <input
-                            id="prep-input-${escapeHtml(order.id)}"
-                            class="text-input kitchen-prep-num"
-                            type="number"
-                            min="1"
-                            max="180"
-                            value="${draftPrep}"
-                            ${isBusy ? 'disabled' : ''}
-                          />
-                          <button
-                            type="button"
-                            class="btn btn-secondary btn-sm"
-                            data-update-card-prep="${escapeHtml(order.id)}"
-                            ${isBusy ? 'disabled' : ''}
-                          >
-                            Update Approx. Time
-                          </button>
-                        </div>
-                      </div>
-                    `
-                    : stage === 'cancelled'
-                      ? `
-                        <div class="kitchen-cancelled-note">
-                          <strong>Reason:</strong> ${escapeHtml(order.cancelReason || 'Cancelled by canteen')}
-                          ${order.refundStatus === 'refunded' ? ` · <strong>Refunded:</strong> ${formatMoney(order.refundAmount || total)} (${escapeHtml(order.refundId || 'Credited')})` : ''}
-                        </div>
-                      `
-                      : ''
-                  }
-
-                  <div class="kitchen-card-footer">
-                    <div class="kitchen-order-total">
-                      <span>Order Total</span>
-                      <strong>${formatMoney(total)}</strong>
-                    </div>
-                    ${renderCardActions(order, stage)}
-                  </div>
-                </article>
-              `;
-            })
-            .join('')}
+          ${historyOrders.map((ord) => renderKitchenOrderCard(ord)).join('')}
         </div>
       `}
   `;
@@ -1832,7 +1977,15 @@ function render() {
   syncDockedScannerMount();
   const main = document.getElementById('kitchen-main');
   if (!main) return;
+  const savedScrolls = {};
+  main.querySelectorAll('[data-lane-scroll]').forEach((el) => {
+    savedScrolls[el.dataset.laneScroll] = el.scrollTop;
+  });
   main.innerHTML = isUnlocked ? renderDashboard() : renderLoginGate();
+  main.querySelectorAll('[data-lane-scroll]').forEach((el) => {
+    const prev = savedScrolls[el.dataset.laneScroll];
+    if (typeof prev === 'number' && prev > 0) el.scrollTop = prev;
+  });
 }
 
 // ==========================================
@@ -1841,7 +1994,7 @@ function render() {
 document.addEventListener('click', async (e) => {
   const tabBtn = e.target.closest('[data-kitchen-tab]');
   if (tabBtn) {
-    activeTab = tabBtn.dataset.kitchenTab || 'incoming';
+    activeHistoryTab = tabBtn.dataset.kitchenTab || 'pickedup';
     render();
     return;
   }
@@ -1963,7 +2116,7 @@ document.addEventListener('click', async (e) => {
   }
 
   if (e.target.id === 'kitchen-always-on-cam-btn') {
-    await unlockAudioContext();
+    unlockAudioContext();
     alwaysOnCameraEnabled = !alwaysOnCameraEnabled;
     if (!alwaysOnCameraEnabled) {
       dockedScanFeedback = null;
@@ -1990,7 +2143,7 @@ document.addEventListener('click', async (e) => {
   }
 
   if (e.target.id === 'kitchen-audio-unlock-pill') {
-    await unlockAudioContext();
+    unlockAudioContext();
     playLoudKitchenBell();
     updateHeaderControls();
     showToast('Kitchen audio alerts unlocked!');
@@ -1998,7 +2151,7 @@ document.addEventListener('click', async (e) => {
   }
 
   if (e.target.id === 'kitchen-open-scanner-btn' || e.target.closest('[data-open-qr-scanner]')) {
-    await unlockAudioContext();
+    unlockAudioContext();
     await openQrScannerModal();
     return;
   }
@@ -2019,7 +2172,7 @@ document.addEventListener('click', async (e) => {
   }
 
   if (e.target.id === 'kitchen-test-alert-btn') {
-    await unlockAudioContext();
+    unlockAudioContext();
     playLoudKitchenBell();
     showToast('Loud kitchen alert tone tested!');
     return;
@@ -2029,7 +2182,7 @@ document.addEventListener('click', async (e) => {
     soundEnabled = !soundEnabled;
     localStorage.setItem(SOUND_PREF_KEY, String(soundEnabled));
     if (soundEnabled) {
-      await unlockAudioContext();
+      unlockAudioContext();
       playLoudKitchenBell();
     } else {
       stopRepeatingLoudAlert();
