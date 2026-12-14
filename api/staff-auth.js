@@ -1,10 +1,71 @@
-const { getAuth } = require('firebase-admin/auth');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const {
-  getAdminFirestore,
   applyCors,
   sendJson,
   parseBody
 } = require('./_lib/server-utils');
+
+const FIREBASE_CUSTOM_TOKEN_AUDIENCE =
+  'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit';
+
+function base64UrlEncode(input) {
+  return Buffer.from(input)
+    .toString('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+}
+
+function loadServiceAccountCredentials() {
+  if (process.env.FIREBASE_SERVICE_ACCOUNT) {
+    const parsed = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+    if (parsed && typeof parsed.private_key === 'string') {
+      parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+    }
+    return parsed;
+  }
+
+  const credPath =
+    process.env.GOOGLE_APPLICATION_CREDENTIALS ||
+    path.join(__dirname, '..', 'serviceAccountKey.json');
+  if (fs.existsSync(credPath)) {
+    const parsed = JSON.parse(fs.readFileSync(credPath, 'utf8'));
+    if (parsed && typeof parsed.private_key === 'string') {
+      parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+    }
+    return parsed;
+  }
+
+  throw new Error('FIREBASE_SERVICE_ACCOUNT environment variable is missing.');
+}
+
+function createFirebaseCustomToken(uid, developerClaims, serviceAccount) {
+  if (!serviceAccount || !serviceAccount.client_email || !serviceAccount.private_key) {
+    throw new Error('Service account client_email and private_key are required to sign tokens.');
+  }
+
+  const header = { alg: 'RS256', typ: 'JWT' };
+  const iat = Math.floor(Date.now() / 1000);
+  const payload = {
+    aud: FIREBASE_CUSTOM_TOKEN_AUDIENCE,
+    iat,
+    exp: iat + 3600,
+    iss: serviceAccount.client_email,
+    sub: serviceAccount.client_email,
+    uid,
+    claims: developerClaims
+  };
+
+  const signingInput = `${base64UrlEncode(JSON.stringify(header))}.${base64UrlEncode(JSON.stringify(payload))}`;
+  const signature = crypto
+    .createSign('RSA-SHA256')
+    .update(signingInput)
+    .sign(serviceAccount.private_key);
+
+  return `${signingInput}.${base64UrlEncode(signature)}`;
+}
 
 module.exports = async (req, res) => {
   if (applyCors(req, res)) return;
@@ -29,18 +90,12 @@ module.exports = async (req, res) => {
       });
     }
 
-    const db = getAdminFirestore();
-    if (!db) {
-      return sendJson(res, 500, {
-        ok: false,
-        error: 'Firebase Admin SDK is not initialized on the server.'
-      });
-    }
-
-    const customToken = await getAuth().createCustomToken('sves-kitchen-staff', {
-      staff: true,
-      role: 'Staff'
-    });
+    const serviceAccount = loadServiceAccountCredentials();
+    const customToken = createFirebaseCustomToken(
+      'sves-kitchen-staff',
+      { staff: true, role: 'Staff' },
+      serviceAccount
+    );
 
     return sendJson(res, 200, {
       ok: true,
