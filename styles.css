@@ -217,6 +217,7 @@ textarea {
   padding: 0;
   cursor: pointer;
   text-align: left;
+  text-decoration: none;
   color: inherit;
 }
 
@@ -398,6 +399,7 @@ textarea {
   padding: 9px 17px;
   font-size: 13px;
   font-weight: 600;
+  text-decoration: none;
   cursor: pointer;
   display: inline-flex;
   align-items: center;

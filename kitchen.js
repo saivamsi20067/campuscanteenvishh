@@ -21,6 +21,13 @@ const KITCHEN_APP_NAME = 'kitchenStaffPortal';
 const VERCEL_STAFF_AUTH_URL = 'https://campuscanteenvishh.vercel.app/api/staff-auth';
 const SOUND_PREF_KEY = 'sves_kitchen_sound_enabled';
 const KITCHEN_AUTH_FLAG_KEY = 'sves_kitchen_staff_unlocked';
+const KITCHEN_CUTOFF_KEY = 'sves_kitchen_board_cutoff_ms';
+const KITCHEN_RESET_EPOCH_MS = 1797260071742;
+
+function getKitchenCutoffMs() {
+  const stored = Number(localStorage.getItem(KITCHEN_CUTOFF_KEY) || 0);
+  return Math.max(getStartOfTodayMs(), KITCHEN_RESET_EPOCH_MS, Number.isFinite(stored) ? stored : 0);
+}
 
 const kitchenApp = isFirebaseConfigured()
   ? getApps().find((a) => a.name === KITCHEN_APP_NAME) || initializeApp(firebaseConfig, KITCHEN_APP_NAME)
@@ -236,7 +243,10 @@ function subscribeToAllOrders() {
   unsubscribeOrders = onSnapshot(
     ordersQuery,
     (snapshot) => {
-      const nextOrders = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const cutoffMs = getKitchenCutoffMs();
+      const nextOrders = snapshot.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((o) => getOrderCreatedMs(o) >= cutoffMs);
       const newlyArrived = [];
 
       for (const ord of nextOrders) {
