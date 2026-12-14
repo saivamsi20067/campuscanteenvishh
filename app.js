@@ -837,7 +837,11 @@ function getOrderCreatedMs(order) {
 
 function getOrderStage(order, now = Date.now()) {
   if (!order) return 'preparing';
-  if (order.status === 'Approved & Picked Up' || order.status === 'Completed') {
+  if (
+    order.status === 'Approved & Picked Up' ||
+    order.status === 'Completed' ||
+    order.status === 'Picked Up'
+  ) {
     return 'completed';
   }
   const createdMs = getOrderCreatedMs(order);
@@ -845,7 +849,11 @@ function getOrderStage(order, now = Date.now()) {
   if (elapsed >= ORDER_DEMO_COMPLETION_MS) {
     return 'completed';
   }
-  if (order.status === 'Ready for Pickup' || elapsed >= ORDER_DEMO_READY_MS) {
+  if (
+    order.status === 'Ready for Pickup' ||
+    order.status === 'Order Ready' ||
+    elapsed >= ORDER_DEMO_READY_MS
+  ) {
     return 'ready';
   }
   return 'preparing';

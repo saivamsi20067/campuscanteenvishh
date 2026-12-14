@@ -18,6 +18,10 @@
     {
       "src": "/api/verify-razorpay-payment",
       "dest": "/api/verify-razorpay-payment.js"
+    },
+    {
+      "src": "/api/staff-auth",
+      "dest": "/api/staff-auth.js"
     }
   ]
 }

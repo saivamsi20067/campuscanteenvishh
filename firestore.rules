@@ -52,8 +52,9 @@ service cloud.firestore {
     //   - slotLabel: string (required, immutable, 1..80 chars)
     //   - counter: string (required, immutable, 1..80 chars)
     //   - status: string (required; initial 'Paid', 'Preparing', or 'Scheduled';
-    //             transitions to 'Preparing', 'Ready for Pickup', or 'Approved & Picked Up')
-    //   - approvedAt: null, timestamp, or int epoch ms (required; null until 'Approved & Picked Up')
+    //             transitions to 'Preparing', 'Being Prepared', 'Ready for Pickup',
+    //             'Order Ready', 'Approved & Picked Up', or 'Picked Up')
+    //   - approvedAt: null, timestamp, or int epoch ms (required; null until 'Approved & Picked Up' or 'Picked Up')
     //   - paymentMethod: string (required, immutable, 1..60 chars)
     //   - transactionId: string (required, immutable, 1..64 chars)
     //   - total: number (required, immutable, > 0 and <= 100000)
@@ -247,15 +248,15 @@ service cloud.firestore {
         data.waitMinutes is int && data.waitMinutes >= 0 && data.waitMinutes <= 180 &&
         data.slotLabel is string && data.slotLabel.size() >= 1 && data.slotLabel.size() <= 80 &&
         data.counter is string && data.counter.size() >= 1 && data.counter.size() <= 80 &&
-        data.status in ['Paid', 'Preparing', 'Scheduled', 'Ready for Pickup', 'Approved & Picked Up'] &&
+        data.status in ['Paid', 'Preparing', 'Being Prepared', 'Scheduled', 'Ready for Pickup', 'Order Ready', 'Approved & Picked Up', 'Picked Up'] &&
         (
           (
-            data.status == 'Approved & Picked Up' &&
+            data.status in ['Approved & Picked Up', 'Picked Up'] &&
             data.approvedAt != null &&
             (data.approvedAt is timestamp || (data.approvedAt is int && data.approvedAt > 0))
           ) ||
           (
-            data.status != 'Approved & Picked Up' &&
+            !(data.status in ['Approved & Picked Up', 'Picked Up']) &&
             data.approvedAt == null
           )
         ) &&
@@ -270,12 +271,11 @@ service cloud.firestore {
       let prev = resource.data.status;
       let next = request.resource.data.status;
       return (
-        (prev == 'Paid' && next in ['Preparing', 'Ready for Pickup', 'Approved & Picked Up']) ||
-        (prev == 'Scheduled' && next in ['Preparing', 'Ready for Pickup', 'Approved & Picked Up']) ||
-        (prev == 'Preparing' && next in ['Ready for Pickup', 'Approved & Picked Up']) ||
-        (prev == 'Ready for Pickup' && next == 'Approved & Picked Up')
+        (prev in ['Paid', 'Scheduled'] && next in ['Preparing', 'Being Prepared', 'Ready for Pickup', 'Order Ready', 'Approved & Picked Up', 'Picked Up']) ||
+        (prev in ['Preparing', 'Being Prepared'] && next in ['Ready for Pickup', 'Order Ready', 'Approved & Picked Up', 'Picked Up']) ||
+        (prev in ['Ready for Pickup', 'Order Ready'] && next in ['Approved & Picked Up', 'Picked Up'])
       ) && (
-        next != 'Approved & Picked Up' ||
+        !(next in ['Approved & Picked Up', 'Picked Up']) ||
         isValidTimestampOrEpochMs(request.resource.data.approvedAt)
       );
     }
@@ -310,11 +310,11 @@ service cloud.firestore {
     }
 
     // Campus user profiles & prepaid wallet balance:
-    // Strictly isolated per owner (no blanket reads, prevents PII exposure).
+    // Isolated per owner with staff/admin read access for order lookup (no blanket reads, prevents student-to-student PII exposure).
     // Regular clients can only hold 'Student' or 'Faculty' roles and cannot
     // arbitrarily inflate their wallet balance on create or update.
     match /users/{userId} {
-      allow read: if isOwner(userId);
+      allow read: if isOwner(userId) || isAdminOrStaff();
       allow create: if isValidUser(request.resource.data, userId) &&
         (
           (
@@ -363,7 +363,7 @@ service cloud.firestore {
           'transactionId', 'total', 'items'
         ]) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'approvedAt']) &&
-        resource.data.status != 'Approved & Picked Up' &&
+        !(resource.data.status in ['Approved & Picked Up', 'Picked Up']) &&
         (
           (isAdminOrStaff() && isValidStaffOrderTransition()) ||
           (isDocOwner() && isValidUserQrPickupTransition())
