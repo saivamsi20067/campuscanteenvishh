@@ -7,10 +7,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,500;9..40,600;9..40,700&family=Inter:wght@400;500;600;700&display=swap"
+    href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,500;9..40,600;9..40,700&family=Inter:wght@400;500;600;700&family=PT+Sans:wght@400;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=2.0.18" />
+  <link rel="stylesheet" href="./styles.css?v=2.0.19" />
 </head>
 <body class="kitchen-page">
   <!-- Warm Cream-to-Sunset-Apricot Glassmorphism Background -->
@@ -36,13 +36,25 @@
           </div>
         </a>
 
-        <div class="header-actions" id="kitchen-header-actions">
+        <div class="header-actions kitchen-header-actions" id="kitchen-header-actions">
           <div class="clock-pill" title="Live kitchen clock">
             <span class="status-dot"></span>
             <span id="kitchen-clock">--:--</span>
           </div>
+          <div id="kitchen-live-wait-pill" class="kitchen-wait-control hidden" title="Broadcast live kitchen rush wait time to student menu">
+            <span class="kitchen-wait-label">Live Wait:</span>
+            <button type="button" id="kitchen-wait-dec-btn" class="kitchen-mini-step" aria-label="Decrease live kitchen wait">−2m</button>
+            <strong id="kitchen-live-wait-val">~10m</strong>
+            <button type="button" id="kitchen-wait-inc-btn" class="kitchen-mini-step" aria-label="Increase live kitchen wait">+2m</button>
+          </div>
           <button type="button" id="kitchen-sound-btn" class="btn btn-secondary btn-sm" aria-pressed="true">
-            Sound On
+            Sound: ON
+          </button>
+          <button type="button" id="kitchen-test-alert-btn" class="btn btn-ghost btn-sm hidden">
+            Test Loud Alert
+          </button>
+          <button type="button" id="kitchen-open-scanner-btn" class="btn kitchen-espresso-btn btn-sm hidden">
+            Scan Pickup QR
           </button>
           <a href="./index.html" class="btn btn-ghost btn-sm">Student Site</a>
           <button type="button" id="kitchen-logout-btn" class="btn kitchen-espresso-btn btn-sm hidden">
@@ -69,8 +81,24 @@
     </footer>
   </div>
 
+  <!-- Real-Time New Order Ringing Popup Modal -->
+  <div id="kitchen-new-order-backdrop" class="modal-backdrop kitchen-alert-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="kitchen-new-order-title">
+    <div class="modal-card kitchen-new-order-card" id="kitchen-new-order-content"></div>
+  </div>
+
+  <!-- Reject / Cancel & Refund Reason Modal -->
+  <div id="kitchen-refund-backdrop" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="kitchen-refund-title">
+    <div class="modal-card kitchen-refund-card" id="kitchen-refund-content"></div>
+  </div>
+
+  <!-- QR Pickup Scanner Modal -->
+  <div id="kitchen-qr-backdrop" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="kitchen-qr-title">
+    <div class="modal-card qr-modal-card" id="kitchen-qr-content"></div>
+  </div>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./kitchen.js?v=2.0.18"></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <script type="module" src="./kitchen.js?v=2.0.19"></script>
 </body>
 </html>

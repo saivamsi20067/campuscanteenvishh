@@ -220,6 +220,11 @@ let isVerifyingRazorpay = false;
 let showOtherUpiApps = false;
 let unsubscribeOrders = null;
 let unsubscribeUserSession = null;
+let unsubscribeUserProfile = null;
+let unsubscribeKitchenSettings = null;
+let liveKitchenApproxWait = null;
+const highlightedPrepOrderIds = new Set();
+const lastKnownPrepUpdates = new Map();
 let isClaimingLoginSession = false;
 let isHandlingRemoteLogout = false;
 let activeLocalSessionToken = '';
@@ -386,6 +391,12 @@ function resetUserScopedSession({ preserveCart = false } = {}) {
     unsubscribeUserSession();
     unsubscribeUserSession = null;
   }
+  if (unsubscribeUserProfile) {
+    unsubscribeUserProfile();
+    unsubscribeUserProfile = null;
+  }
+  highlightedPrepOrderIds.clear();
+  lastKnownPrepUpdates.clear();
   state.orders = [];
   state.walletTransactions = [];
   state.paymentMethod = 'razorpay';
@@ -450,13 +461,19 @@ async function syncUserProfileFromFirestore(firebaseUser) {
   if (getActiveUserUid() && getActiveUserUid() !== targetUid) return null;
   if (snap.exists()) {
     const data = snap.data();
+    const resolvedBalance =
+      typeof data.balance === 'number'
+        ? data.balance
+        : typeof data.walletBalance === 'number'
+          ? data.walletBalance
+          : 0;
     state.user = {
       uid: targetUid,
       name: data.name || firebaseUser.displayName || 'Campus User',
       role: data.role || 'Student',
       campusId: data.campusId || 'CAMPUS',
       email: data.email || firebaseUser.email || '',
-      balance: typeof data.balance === 'number' ? data.balance : 0,
+      balance: resolvedBalance,
       isFirebaseUser: true
     };
   } else {
@@ -473,9 +490,106 @@ async function syncUserProfileFromFirestore(firebaseUser) {
   saveState();
   render();
   subscribeToUserSession(targetUid);
+  subscribeToUserProfile(targetUid);
   subscribeToUserOrders(targetUid);
   syncWalletHistory(targetUid);
   return state.user;
+}
+
+function subscribeToKitchenSettings() {
+  if (!isFirebaseConfigured() || !db) return;
+  if (unsubscribeKitchenSettings) {
+    unsubscribeKitchenSettings();
+    unsubscribeKitchenSettings = null;
+  }
+  unsubscribeKitchenSettings = onSnapshot(
+    doc(db, 'kitchenSettings', 'live'),
+    (snapshot) => {
+      if (!snapshot.exists()) return;
+      const data = snapshot.data() || {};
+      const mins = Number(data.approxWaitMinutes);
+      if (Number.isFinite(mins) && mins >= 1 && mins <= 120) {
+        liveKitchenApproxWait = Math.round(mins);
+        state.queueBufferMinutes = liveKitchenApproxWait;
+        if (state.view === 'menu') renderMain();
+        if (trayOpen) renderTray();
+      }
+    },
+    (err) => {
+      console.warn('Kitchen settings listener warning:', err && err.message ? err.message : err);
+    }
+  );
+}
+
+function mergeWalletHistoryEntries(uid, walletHistoryArr) {
+  if (!Array.isArray(walletHistoryArr) || !walletHistoryArr.length) return;
+  const existing = Array.isArray(state.walletTransactions) ? state.walletTransactions : [];
+  const seenKeys = new Set(
+    existing.map((t) => String(t.id || t.referenceId || `${t.description}_${t.timestampMs}`))
+  );
+  const additions = [];
+  for (const entry of walletHistoryArr) {
+    if (!entry || typeof entry !== 'object') continue;
+    const txId = String(
+      entry.id || entry.referenceId || `refund-${entry.orderId || ''}-${entry.timestampMs || Date.now()}`
+    );
+    if (seenKeys.has(txId)) continue;
+    seenKeys.add(txId);
+    additions.push({
+      id: txId,
+      uid,
+      referenceId: entry.referenceId || entry.orderId || txId,
+      type: entry.type || 'REFUND',
+      amount: Number(entry.amount) || 0,
+      paymentMethod: entry.paymentMethod || 'Campus Wallet',
+      status: entry.status || 'CREDITED',
+      description: entry.description || entry.note || 'Campus Wallet Refund',
+      timestampMs: Number(entry.timestampMs) || Date.now()
+    });
+  }
+  if (additions.length) {
+    state.walletTransactions = [...additions, ...existing].sort(
+      (a, b) => (Number(b.timestampMs) || 0) - (Number(a.timestampMs) || 0)
+    );
+  }
+}
+
+function subscribeToUserProfile(uid) {
+  if (!isFirebaseConfigured() || !db || !uid) return;
+  if (unsubscribeUserProfile) {
+    unsubscribeUserProfile();
+    unsubscribeUserProfile = null;
+  }
+  unsubscribeUserProfile = onSnapshot(
+    doc(db, 'users', uid),
+    (snapshot) => {
+      if (getActiveUserUid() !== uid || !snapshot.exists() || !state.user) return;
+      const data = snapshot.data() || {};
+      const nextBalance =
+        typeof data.balance === 'number'
+          ? data.balance
+          : typeof data.walletBalance === 'number'
+            ? data.walletBalance
+            : state.user.balance;
+      const balanceChanged = nextBalance !== state.user.balance;
+      state.user = {
+        ...state.user,
+        balance: nextBalance
+      };
+      if (Array.isArray(data.walletHistory)) {
+        mergeWalletHistoryEntries(uid, data.walletHistory);
+      }
+      if (balanceChanged || Array.isArray(data.walletHistory)) {
+        saveState();
+        renderHeader();
+        if (state.view === 'login') renderMain();
+        if (trayOpen) renderTray();
+      }
+    },
+    (err) => {
+      console.warn('User profile listener warning:', err && err.message ? err.message : err);
+    }
+  );
 }
 
 async function syncWalletHistory(uid) {
@@ -523,6 +637,35 @@ function subscribeToUserOrders(uid) {
             .map((d) => ({ id: d.id, ...d.data() }))
             .filter((o) => !o.uid || o.uid === uid)
             .map((o) => ({ ...o, uid: o.uid || uid }));
+
+      for (const order of remoteOrders) {
+        const updatedMarker = Number(order.prepTimeUpdatedAt || 0);
+        const prevMarker = lastKnownPrepUpdates.get(order.id);
+        if (prevMarker !== undefined && updatedMarker > prevMarker) {
+          highlightedPrepOrderIds.add(order.id);
+          showToast(
+            `Kitchen updated prep estimate for #${order.id} (~${order.approxPrepMinutes || order.waitMinutes} mins)`
+          );
+          setTimeout(() => {
+            highlightedPrepOrderIds.delete(order.id);
+            if (state.view === 'orders') renderMain();
+          }, 4200);
+        }
+        lastKnownPrepUpdates.set(order.id, updatedMarker);
+      }
+
+      if (activeQrOrderId) {
+        const activeOrder = remoteOrders.find((o) => o.id === activeQrOrderId);
+        if (activeOrder && getOrderStage(activeOrder) !== 'ready') {
+          closeQrModal();
+          if (getOrderStage(activeOrder) === 'cancelled') {
+            showToast(`Order #${activeOrder.id} was ${String(activeOrder.status || 'cancelled').toLowerCase()}.`);
+          } else if (getOrderStage(activeOrder) === 'completed') {
+            showToast(`Order #${activeOrder.id} picked up! Enjoy your meal.`);
+          }
+        }
+      }
+
       const remoteIds = new Set(remoteOrders.map((o) => o.id));
       const localOnly = state.orders.filter((o) => o && o.uid === uid && !remoteIds.has(o.id));
       state.orders = [...remoteOrders, ...localOnly];
@@ -721,7 +864,11 @@ function getCartItems() {
 function getTimingEstimate() {
   const items = getCartItems();
   const maxDishWait = items.length ? Math.max(...items.map((i) => i.waitMinutes)) : 6;
-  const totalWait = maxDishWait + state.queueBufferMinutes;
+  const liveWait =
+    Number.isFinite(liveKitchenApproxWait) && liveKitchenApproxWait >= 1
+      ? liveKitchenApproxWait
+      : state.queueBufferMinutes;
+  const totalWait = items.length ? Math.max(maxDishWait + 4, liveWait) : liveWait;
   const now = Date.now();
 
   if (state.selectedSlot === 'custom' && state.customTime) {
@@ -735,6 +882,7 @@ function getTimingEstimate() {
       const diffMins = Math.max(totalWait, Math.round((target.getTime() - now) / 60000));
       return {
         waitMinutes: totalWait,
+        liveWaitMinutes: liveWait,
         countdownMinutes: diffMins,
         arrivalMs: target.getTime(),
         slotLabel: `Scheduled (${formatClock(target.getTime())})`
@@ -748,6 +896,7 @@ function getTimingEstimate() {
 
   return {
     waitMinutes: totalWait,
+    liveWaitMinutes: liveWait,
     countdownMinutes: offset,
     arrivalMs,
     slotLabel: slot.label
@@ -757,7 +906,8 @@ function getTimingEstimate() {
 function getDishArrivalClock(dish) {
   const estimate = getTimingEstimate();
   if (state.selectedSlot === 'asap') {
-    return formatClock(Date.now() + (dish.waitMinutes + state.queueBufferMinutes) * 60000);
+    const wait = Math.max(dish.waitMinutes + 4, estimate.liveWaitMinutes || state.queueBufferMinutes);
+    return formatClock(Date.now() + wait * 60000);
   }
   return formatClock(estimate.arrivalMs);
 }
@@ -835,28 +985,62 @@ function getOrderCreatedMs(order) {
   return 0;
 }
 
-function getOrderStage(order, now = Date.now()) {
+function getOrderStage(order) {
   if (!order) return 'preparing';
+  const status = String(order.status || '').trim();
+  if (status === 'Rejected' || status === 'Cancelled') {
+    return 'cancelled';
+  }
   if (
-    order.status === 'Approved & Picked Up' ||
-    order.status === 'Completed' ||
-    order.status === 'Picked Up'
+    status === 'Approved & Picked Up' ||
+    status === 'Completed' ||
+    status === 'Picked Up'
   ) {
     return 'completed';
   }
-  const createdMs = getOrderCreatedMs(order);
-  const elapsed = createdMs > 0 ? Math.max(0, now - createdMs) : 0;
-  if (elapsed >= ORDER_DEMO_COMPLETION_MS) {
-    return 'completed';
-  }
-  if (
-    order.status === 'Ready for Pickup' ||
-    order.status === 'Order Ready' ||
-    elapsed >= ORDER_DEMO_READY_MS
-  ) {
+  if (status === 'Ready for Pickup' || status === 'Order Ready') {
     return 'ready';
   }
   return 'preparing';
+}
+
+function formatOrderPaymentMethod(order) {
+  if (!order) return 'Razorpay';
+  if (order.paymentDetails) return String(order.paymentDetails);
+  const raw = String(order.paymentMethod || '').toLowerCase();
+  if (raw === 'wallet' || raw === 'campus wallet') return 'Campus Wallet';
+  if (raw === 'razorpay') return 'Razorpay';
+  return order.paymentMethod || 'Razorpay';
+}
+
+function escapeHtmlAttr(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function renderQrIntoElement(container, payloadText, size = 180) {
+  if (!container) return;
+  container.innerHTML = '';
+  const text = String(payloadText || '');
+  if (typeof window.QRCode === 'function') {
+    try {
+      new window.QRCode(container, {
+        text,
+        width: size,
+        height: size,
+        colorDark: '#0F172A',
+        colorLight: '#FFFFFF',
+        correctLevel: window.QRCode.CorrectLevel ? window.QRCode.CorrectLevel.M : 0
+      });
+      return;
+    } catch (err) {
+      console.warn('QRCode library render fallback:', err);
+    }
+  }
+  container.innerHTML = generateQrSvg(text);
 }
 
 function isOrderCompleted(order, now = Date.now()) {
@@ -1152,8 +1336,8 @@ function renderMenuView() {
     }
       </div>
       <div class="arrival-summary">
-        <span>Prep + Queue Wait: <strong>${estimate.waitMinutes} min</strong></span>
-        <span class="arrival-pill">Food Arrives ~${formatClock(estimate.arrivalMs)}</span>
+        <span>${Number.isFinite(liveKitchenApproxWait) ? 'Live Kitchen Wait (Approx.):' : 'Prep + Queue Wait:'} <strong>~${estimate.waitMinutes} min</strong></span>
+        <span class="arrival-pill">Est. Ready ~${formatClock(estimate.arrivalMs)}</span>
       </div>
     </div>
 
@@ -1730,22 +1914,45 @@ function renderOrdersView() {
       : `<div class="orders-grid">
             ${userOrders
         .map((order) => {
-          const stage = getOrderStage(order, now);
+          const stage = getOrderStage(order);
+          const isCancelled = stage === 'cancelled';
           const isCompleted = stage === 'completed';
           const isReady = stage === 'ready';
           const createdMs = getOrderCreatedMs(order) || now;
-          const readyAtMs = order.readyAt || (createdMs + ORDER_DEMO_READY_MS);
-          const completedAtMs = order.approvedAt || (createdMs + ORDER_DEMO_COMPLETION_MS);
+          const approxPrepMinutes = Number(
+            order.approxPrepMinutes || order.waitMinutes || liveKitchenApproxWait || 15
+          );
+          const estimatedReadyMs = Number(
+            order.estimatedReadyAt || order.arrivalTimeMs || (createdMs + approxPrepMinutes * 60000)
+          );
+          const readyAtMs = order.readyAt || estimatedReadyMs;
+          const completedAtMs = order.approvedAt || now;
+          const isBeingPrepared = order.status === 'Being Prepared' || order.status === 'Preparing';
+          const isPrepHighlighted = highlightedPrepOrderIds.has(order.id);
+          const paymentLabel = formatOrderPaymentMethod(order);
+          const paymentRef = order.razorpayPaymentId || order.transactionId || 'N/A';
+          const qrPayload = JSON.stringify({ orderId: order.id, tokenId: order.id });
+          const refundAmt = Number(order.refundAmount || order.totalAmount || order.total || 0);
+          const isRefunded = order.refundStatus === 'refunded' || Boolean(order.refundId);
+          const isWalletRefund =
+            String(order.paymentMethod || '').toLowerCase() === 'wallet' ||
+            String(order.paymentMethod || '').toLowerCase() === 'campus wallet';
 
-          let statusLabel = 'Paid ✓';
+          let statusLabel = 'Order Confirmed';
           let statusClass = 'paid';
-          if (isCompleted) {
+          if (isCancelled) {
+            statusLabel = order.status === 'Cancelled' ? 'Cancelled' : 'Rejected';
+            statusClass = 'cancelled';
+          } else if (isCompleted) {
             statusLabel = 'Completed ✓';
             statusClass = 'approved';
           } else if (isReady) {
             statusLabel = 'Order is Ready';
             statusClass = 'ready';
-          } else if (order.status !== 'Paid') {
+          } else if (isBeingPrepared) {
+            statusLabel = 'Being Prepared';
+            statusClass = 'preparing';
+          } else if (order.status && order.status !== 'Paid' && order.status !== 'Pending Acceptance') {
             statusLabel = order.status;
           }
 
@@ -1756,19 +1963,23 @@ function renderOrdersView() {
               state: 'done'
             },
             {
-              title: 'Being Prepared',
-              time: stage === 'preparing' ? 'In progress' : formatClock(createdMs),
-              state: stage === 'preparing' ? 'active' : 'done'
+              title: isCancelled ? statusLabel : 'Being Prepared',
+              time: isCancelled
+                ? formatClock(order.refundedAt || now)
+                : stage === 'preparing'
+                  ? `Approx. ~${approxPrepMinutes} mins`
+                  : formatClock(createdMs),
+              state: isCancelled ? 'cancelled' : stage === 'preparing' ? 'active' : 'done'
             },
             {
               title: 'Order Ready',
-              time: isReady || isCompleted ? formatClock(readyAtMs) : 'Up next',
-              state: isCompleted ? 'done' : isReady ? 'active' : 'pending'
+              time: isCancelled ? '—' : isReady || isCompleted ? formatClock(readyAtMs) : `Est. ${formatClock(estimatedReadyMs)}`,
+              state: isCancelled ? 'pending' : isCompleted ? 'done' : isReady ? 'active' : 'pending'
             },
             {
               title: 'Picked Up',
-              time: isCompleted ? formatClock(completedAtMs) : 'At stall',
-              state: isCompleted ? 'done' : 'pending'
+              time: isCancelled ? 'Refunded' : isCompleted ? formatClock(completedAtMs) : 'At stall',
+              state: isCancelled ? 'pending' : isCompleted ? 'done' : 'pending'
             }
           ];
 
@@ -1777,7 +1988,7 @@ function renderOrdersView() {
                     <div class="order-card-head">
                       <div>
                         <div class="order-code">Token #${order.id}</div>
-                        <div style="font-size: 12px; color: var(--ink-muted);">${order.slotLabel} · ${order.counter}</div>
+                        <div style="font-size: 12px; color: var(--ink-muted);">${order.slotLabel || 'Pickup ASAP'} · ${order.counter}</div>
                       </div>
                       <span class="status-pill ${statusClass}">${statusLabel}</span>
                     </div>
@@ -1785,14 +1996,14 @@ function renderOrdersView() {
                     <div class="order-timing-grid">
                       <div>
                         <span>Order Status</span>
-                        <strong>${isCompleted ? 'Completed' : isReady ? 'Ready for Pickup' : 'Being Prepared'}</strong>
+                        <strong>${isCancelled ? statusLabel : isCompleted ? 'Completed' : isReady ? 'Ready for Pickup' : isBeingPrepared ? 'Being Prepared' : 'Order Confirmed'}</strong>
                       </div>
                       <div>
                         <span>Pickup Counter</span>
                         <strong>${order.counter}</strong>
                       </div>
                       <div>
-                        <span>Paid Online</span>
+                        <span>${isCancelled && isRefunded ? 'Refunded' : 'Paid Online'}</span>
                         <strong>${formatMoney(order.total)}</strong>
                       </div>
                     </div>
@@ -1820,11 +2031,24 @@ function renderOrdersView() {
                     </ul>
 
                     <div class="payment-meta-line">
-                      Paid via ${order.paymentMethod || 'Razorpay'} · ${String(order.transactionId || '').startsWith('pay_') ? 'Razorpay Payment ID' : 'Ref'}: <strong>${order.transactionId || 'N/A'}</strong>
+                      Paid via ${paymentLabel} · ${String(paymentRef).startsWith('pay_') ? 'Razorpay Payment ID' : 'Ref'}: <strong>${paymentRef}</strong>
                     </div>
 
-                    ${isCompleted
+                    ${isCancelled
               ? `
+                          <div class="order-cancelled-banner">
+                            <div>
+                              <strong>Order ${statusLabel} by Canteen</strong>
+                              <p>${order.cancelReason || 'Order could not be fulfilled at this time.'}</p>
+                            </div>
+                            ${isRefunded
+                  ? `<span class="order-refund-badge">Refund Processed (${formatMoney(refundAmt)} · ${order.refundId && !isWalletRefund ? `Ref: ${order.refundId}` : 'Wallet Credited'})</span>`
+                  : `<span class="order-refund-badge">Refund Initiated (${formatMoney(refundAmt)})</span>`
+                }
+                          </div>
+                        `
+              : isCompleted
+                ? `
                           <div class="order-qr-bar">
                             <div>
                               <strong style="font-size: 13px; color: #047857;">Order Completed</strong>
@@ -1835,12 +2059,10 @@ function renderOrdersView() {
                             <span class="status-pill approved">Completed ✓</span>
                           </div>
                         `
-              : isReady
-                ? `
+                : isReady
+                  ? `
                           <div class="order-qr-bar">
-                            <div class="mini-qr-box">
-                              ${generateQrSvg(`VISHNU:${order.id}:${order.counter}`)}
-                            </div>
+                            <div class="mini-qr-box" data-qr-payload="${escapeHtmlAttr(qrPayload)}"></div>
                             <div style="flex: 1;">
                               <div style="font-size: 13px; font-weight: 700; color: var(--ink);">
                                 Order is ready! Show this QR at the stall
@@ -1856,15 +2078,18 @@ function renderOrdersView() {
                             </div>
                           </div>
                         `
-                : `
-                          <div class="order-qr-bar order-preparing-bar">
-                            <div>
-                              <strong style="font-size: 13px; color: var(--ink);">Order Confirmed · Being Prepared</strong>
-                              <div style="font-size: 12px; color: var(--ink-secondary);">
-                                Your order is being prepared. Your stall pickup QR code will appear here once the order is ready.
+                  : `
+                          <div class="order-prep-estimate-box ${isPrepHighlighted ? 'is-prep-highlighted' : ''}">
+                            <div class="order-prep-estimate-main">
+                              <strong>${isBeingPrepared ? 'Kitchen Preparing Your Order' : 'Order Confirmed · Sent to Kitchen'}</strong>
+                              <div class="order-prep-estimate-time">
+                                Approx. ~${approxPrepMinutes} mins · Est. ${formatClock(estimatedReadyMs)}
+                              </div>
+                              <div class="order-prep-estimate-note">
+                                Approximate time only — may vary with kitchen rush. Your pickup QR will appear here once ready.
                               </div>
                             </div>
-                            <span class="status-pill preparing">Preparing</span>
+                            <span class="status-pill preparing">${isBeingPrepared ? 'Preparing' : 'Confirmed'}</span>
                           </div>
                         `
             }
@@ -1938,6 +2163,9 @@ function renderMain() {
       main.innerHTML = renderLoginView();
     } else {
       main.innerHTML = renderOrdersView();
+      main.querySelectorAll('[data-qr-payload]').forEach((el) => {
+        renderQrIntoElement(el, el.dataset.qrPayload, 88);
+      });
     }
   }
 
@@ -2336,9 +2564,7 @@ function openQrModal(orderId) {
       </div>
 
       <div class="qr-scanner-stage">
-        <div class="qr-viewfinder" id="qr-viewfinder">
-          ${generateQrSvg(`VISHNU:${order.id}:${order.counter}`)}
-        </div>
+        <div class="qr-viewfinder" id="qr-viewfinder"></div>
         <div style="text-align: center; font-size: 12.5px; color: #e2e8f0; line-height: 1.5;">
           Show this QR pass to the canteen staff at <strong>${order.counter}</strong>. Order readiness and handover are handled by the canteen portal.
         </div>
@@ -2351,6 +2577,12 @@ function openQrModal(orderId) {
       </div>
     </div>
   `;
+
+  renderQrIntoElement(
+    document.getElementById('qr-viewfinder'),
+    JSON.stringify({ orderId: order.id, tokenId: order.id }),
+    196
+  );
 
   backdrop.classList.add('is-open');
   backdrop.setAttribute('aria-hidden', 'false');
@@ -2616,9 +2848,11 @@ async function launchRazorpayCheckout({
 
         const paidOrder = verifyData.order || {
           ...orderDraft,
-          status: 'Paid',
+          status: 'Order Confirmed',
+          razorpayPaymentId: verifyData.paymentId || response.razorpay_payment_id,
           transactionId: verifyData.paymentId || response.razorpay_payment_id,
-          paymentMethod: verifyData.paymentMethod || 'Razorpay'
+          paymentMethod: 'razorpay',
+          paymentDetails: verifyData.paymentMethod || 'Razorpay'
         };
 
         const activeUid = paidOrder.uid || getActiveUserUid();
@@ -2694,20 +2928,44 @@ async function placePrepaidOrder() {
   const counter =
     state.selectedSlot === 'asap' ? 'Counter A · Lake View' : 'Express Shelf B · Lake View';
 
+  const approxPrepMinutes = Math.max(
+    1,
+    Math.min(120, Math.round(Number(estimate.waitMinutes) || 15))
+  );
+  const estimatedReadyAt =
+    Number(estimate.arrivalMs) || Date.now() + approxPrepMinutes * 60000;
+
   const orderDraft = {
     id: token,
     uid: firebaseUid,
+    userId: firebaseUid,
+    studentName: state.user.name || 'Campus Student',
     campusId: state.user.campusId,
     createdAt: Date.now(),
-    arrivalTimeMs: estimate.arrivalMs,
-    waitMinutes: estimate.waitMinutes,
+    arrivalTimeMs: estimatedReadyAt,
+    waitMinutes: approxPrepMinutes,
+    approxPrepMinutes,
+    estimatedReadyAt,
+    prepTimeUpdatedAt: null,
+    readyAt: null,
     slotLabel: estimate.slotLabel,
     counter,
-    status: 'Paid',
+    status: 'Order Confirmed',
     approvedAt: null,
-    paymentMethod: 'Campus Wallet',
-    transactionId: `PAY-${Math.floor(100000 + Math.random() * 899999)}`,
+    paymentMethod: activePayMethod,
+    paymentDetails: activePayMethod === 'wallet' ? 'Campus Wallet' : 'Razorpay',
+    razorpayPaymentId: null,
+    transactionId:
+      activePayMethod === 'wallet'
+        ? `WALLET-${Math.floor(100000 + Math.random() * 899999)}`
+        : `PAY-${Math.floor(100000 + Math.random() * 899999)}`,
+    refundId: null,
+    refundStatus: 'none',
+    cancelReason: null,
+    refundedAt: null,
+    refundAmount: null,
     total,
+    totalAmount: total,
     items: items.map((i) => ({ name: i.name, qty: i.qty, price: i.price }))
   };
 
@@ -3364,6 +3622,7 @@ document.addEventListener('submit', async (e) => {
         console.warn('Could not claim signup device session:', sessionErr);
       });
       subscribeToUserSession(credential.user.uid);
+      subscribeToUserProfile(credential.user.uid);
       subscribeToUserOrders(credential.user.uid);
       syncWalletHistory(credential.user.uid);
       showToast(`Verified! Account activated for ${pendingUser.campusId}.`);
@@ -3539,6 +3798,7 @@ setInterval(() => {
 })();
 
 render();
+subscribeToKitchenSettings();
 if (document.fonts && document.fonts.ready) {
   document.fonts.ready.then(updateNavGlider);
 }

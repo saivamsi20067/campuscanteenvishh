@@ -10,24 +10,23 @@ import {
   collection,
   doc,
   getDoc,
+  setDoc,
   updateDoc,
   onSnapshot,
   query,
-  orderBy
+  orderBy,
+  runTransaction,
+  increment,
+  serverTimestamp
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 import { firebaseConfig, isFirebaseConfigured } from './firebase-config.js';
 
 const KITCHEN_APP_NAME = 'kitchenStaffPortal';
-const VERCEL_STAFF_AUTH_URL = 'https://campuscanteenvishh.vercel.app/api/staff-auth';
+const VERCEL_API_BASE = 'https://campuscanteenvishh.vercel.app';
 const SOUND_PREF_KEY = 'sves_kitchen_sound_enabled';
 const KITCHEN_AUTH_FLAG_KEY = 'sves_kitchen_staff_unlocked';
 const KITCHEN_CUTOFF_KEY = 'sves_kitchen_board_cutoff_ms';
 const KITCHEN_RESET_EPOCH_MS = 1797260071742;
-
-function getKitchenCutoffMs() {
-  const stored = Number(localStorage.getItem(KITCHEN_CUTOFF_KEY) || 0);
-  return Math.max(getStartOfTodayMs(), KITCHEN_RESET_EPOCH_MS, Number.isFinite(stored) ? stored : 0);
-}
 
 const kitchenApp = isFirebaseConfigured()
   ? getApps().find((a) => a.name === KITCHEN_APP_NAME) || initializeApp(firebaseConfig, KITCHEN_APP_NAME)
@@ -42,15 +41,46 @@ let isUnlocked = false;
 let isSubmittingPin = false;
 let pinDraft = '';
 let pinError = '';
-let activeTab = 'confirmed';
+let activeTab = 'incoming';
 let orders = [];
 let unsubscribeOrders = null;
+let unsubscribeKitchenSettings = null;
 let hasInitialSnapshot = false;
 let knownOrderIds = new Set();
 let soundEnabled = localStorage.getItem(SOUND_PREF_KEY) !== 'false';
+let liveKitchenWaitMinutes = 10;
 let updatingOrderIds = new Set();
 const studentProfileCache = new Map();
+const draftPrepMinutesByOrder = new Map();
+
+// New Order Ringing Alert Modal State
+let activeAlertOrderId = null;
+let alertQueue = [];
+let alertModalPrepMinutes = 10;
+let isAlertActionSubmitting = false;
+let alertRepeatTimer = null;
+
+// Refund Reason Modal State
+let refundModalState = null; // { orderId, targetStatus, reason, customReason, submitting, error }
+
+// QR Scanner Modal State
+let isQrScannerOpen = false;
+let qrScannerInstance = null;
+let qrScanFeedback = null; // { type: 'success' | 'error', title, message }
+let isProcessingScan = false;
+
 let audioCtx = null;
+
+function getStartOfTodayMs() {
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  return now.getTime();
+}
+
+function getKitchenCutoffMs() {
+  const stored = Number(localStorage.getItem(KITCHEN_CUTOFF_KEY) || 0);
+  return Math.max(getStartOfTodayMs(), KITCHEN_RESET_EPOCH_MS, Number.isFinite(stored) ? stored : 0);
+}
 
 function formatMoney(amount) {
   return `₹${Math.round(Number(amount) || 0).toLocaleString('en-IN')}`;
@@ -74,77 +104,35 @@ function getOrderCreatedMs(order) {
   return 0;
 }
 
-function getStartOfTodayMs() {
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  return now.getTime();
+function getOrderTotal(order) {
+  return Number((order && (order.totalAmount !== undefined ? order.totalAmount : order.total)) || 0);
+}
+
+function getOrderPrepMinutes(order) {
+  const raw = Number((order && (order.approxPrepMinutes ?? order.waitMinutes)) || 10);
+  return Math.max(1, Math.min(180, Math.round(Number.isFinite(raw) ? raw : 10)));
+}
+
+function getOrderEstimatedReadyMs(order) {
+  const raw = Number((order && (order.estimatedReadyAt || order.arrivalTimeMs)) || 0);
+  if (Number.isFinite(raw) && raw > 0) return raw;
+  return (getOrderCreatedMs(order) || Date.now()) + getOrderPrepMinutes(order) * 60000;
+}
+
+function isRazorpayOrder(order) {
+  if (!order) return false;
+  const txId = String(order.razorpayPaymentId || order.transactionId || '').trim();
+  const method = String(order.paymentMethod || '').trim().toLowerCase();
+  return method === 'razorpay' || method.includes('razorpay') || txId.startsWith('pay_');
 }
 
 function normalizeKitchenStage(order) {
   const status = String((order && order.status) || '').trim();
-  if (status === 'Picked Up' || status === 'Approved & Picked Up' || status === 'Completed') {
-    return 'pickedup';
-  }
-  if (status === 'Order Ready' || status === 'Ready for Pickup') {
-    return 'ready';
-  }
-  if (status === 'Being Prepared' || status === 'Preparing') {
-    return 'preparing';
-  }
-  return 'confirmed';
-}
-
-function showToast(message) {
-  const toast = document.getElementById('toast');
-  if (!toast) return;
-  toast.textContent = message;
-  toast.classList.add('is-visible');
-  clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => {
-    toast.classList.remove('is-visible');
-  }, 3000);
-}
-
-function unlockAudioContext() {
-  try {
-    const AudioCtor = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtor) return;
-    if (!audioCtx) audioCtx = new AudioCtor();
-    if (audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
-    }
-  } catch {
-    // Ignore browser audio restrictions
-  }
-}
-
-function playNewOrderChime() {
-  if (!soundEnabled) return;
-  try {
-    const AudioCtor = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtor) return;
-    if (!audioCtx) audioCtx = new AudioCtor();
-    if (audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
-    }
-    const now = audioCtx.currentTime;
-    const notes = [880, 1174.66];
-    notes.forEach((freq, idx) => {
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.14);
-      gain.gain.setValueAtTime(0.001, now + idx * 0.14);
-      gain.gain.exponentialRampToValueAtTime(0.2, now + idx * 0.14 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.34);
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start(now + idx * 0.14);
-      osc.stop(now + idx * 0.14 + 0.36);
-    });
-  } catch {
-    // Ignore if audio context not permitted yet
-  }
+  if (status === 'Rejected' || status === 'Cancelled') return 'cancelled';
+  if (status === 'Picked Up' || status === 'Approved & Picked Up' || status === 'Completed') return 'pickedup';
+  if (status === 'Order Ready' || status === 'Ready for Pickup') return 'ready';
+  if (status === 'Being Prepared' || status === 'Preparing') return 'preparing';
+  return 'incoming';
 }
 
 function escapeHtml(val) {
@@ -155,10 +143,149 @@ function escapeHtml(val) {
     .replace(/"/g, '&quot;');
 }
 
+function showToast(message) {
+  const toast = document.getElementById('toast');
+  if (!toast) return;
+  toast.textContent = message;
+  toast.classList.add('is-visible');
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => {
+    toast.classList.remove('is-visible');
+  }, 3200);
+}
+
+// ==========================================
+// Loud Web Audio Engine (Safari & Chrome)
+// ==========================================
+function unlockAudioContext() {
+  try {
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return;
+    if (!audioCtx) audioCtx = new AudioCtor();
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(audioCtx.currentTime);
+    osc.stop(audioCtx.currentTime + 0.03);
+  } catch {
+    // Ignore browser audio errors
+  }
+}
+
+function playLoudKitchenBell() {
+  if (!soundEnabled) return;
+  try {
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return;
+    if (!audioCtx) audioCtx = new AudioCtor();
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+
+    const base = audioCtx.currentTime;
+    const bursts = [0, 0.24, 0.56];
+    const freqs = [987.77, 1318.51, 1567.98];
+
+    bursts.forEach((offset, idx) => {
+      freqs.forEach((freq, fIdx) => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = fIdx === 0 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq * (idx === 2 ? 1.12 : 1), base + offset);
+        gain.gain.setValueAtTime(0.001, base + offset);
+        gain.gain.exponentialRampToValueAtTime(0.28 / (fIdx + 1), base + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, base + offset + 0.36);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(base + offset);
+        osc.stop(base + offset + 0.38);
+      });
+    });
+  } catch {
+    // Ignore audio context block
+  }
+}
+
+function startRepeatingLoudAlert() {
+  stopRepeatingLoudAlert();
+  if (!soundEnabled) return;
+  playLoudKitchenBell();
+  alertRepeatTimer = setInterval(() => {
+    if (!activeAlertOrderId || !soundEnabled) {
+      stopRepeatingLoudAlert();
+      return;
+    }
+    playLoudKitchenBell();
+  }, 2100);
+}
+
+function stopRepeatingLoudAlert() {
+  if (alertRepeatTimer) {
+    clearInterval(alertRepeatTimer);
+    alertRepeatTimer = null;
+  }
+}
+
+function playQrSuccessChime() {
+  if (!soundEnabled) return;
+  try {
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return;
+    if (!audioCtx) audioCtx = new AudioCtor();
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    const now = audioCtx.currentTime;
+    [587.33, 880, 1174.66].forEach((freq, i) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.1);
+      gain.gain.setValueAtTime(0.001, now + i * 0.1);
+      gain.gain.exponentialRampToValueAtTime(0.28, now + i * 0.1 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.1 + 0.3);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now + i * 0.1);
+      osc.stop(now + i * 0.1 + 0.32);
+    });
+  } catch { }
+}
+
+function playQrBlockedBuzz() {
+  if (!soundEnabled) return;
+  try {
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return;
+    if (!audioCtx) audioCtx = new AudioCtor();
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    const now = audioCtx.currentTime;
+    [220, 175].forEach((freq, i) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, now + i * 0.2);
+      gain.gain.setValueAtTime(0.001, now + i * 0.2);
+      gain.gain.exponentialRampToValueAtTime(0.24, now + i * 0.2 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.2 + 0.22);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now + i * 0.2);
+      osc.stop(now + i * 0.2 + 0.24);
+    });
+  } catch { }
+}
+
+// ==========================================
+// Staff Authentication & Live Settings Sync
+// ==========================================
 async function authenticateStaffPin(pin) {
   let res;
   try {
-    res = await fetch(VERCEL_STAFF_AUTH_URL, {
+    res = await fetch(`${VERCEL_API_BASE}/api/staff-auth`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pin })
@@ -167,20 +294,16 @@ async function authenticateStaffPin(pin) {
     const isLocalHost =
       window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
     if (isLocalHost) {
-      try {
-        res = await fetch('/api/staff-auth', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin })
-        });
-      } catch {
-        throw new Error('Could not reach the staff authentication server (/api/staff-auth). Please try again.');
-      }
+      res = await fetch('/api/staff-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin })
+      });
     } else {
       throw new Error(
         err && err.message && err.message !== 'Load failed'
           ? err.message
-          : 'Could not reach the staff authentication server (/api/staff-auth). Please try again.'
+          : 'Could not reach the staff authentication server (/api/staff-auth).'
       );
     }
   }
@@ -192,14 +315,59 @@ async function authenticateStaffPin(pin) {
   return data;
 }
 
+function subscribeToKitchenSettings() {
+  if (!kitchenDb) return;
+  if (unsubscribeKitchenSettings) {
+    unsubscribeKitchenSettings();
+    unsubscribeKitchenSettings = null;
+  }
+  unsubscribeKitchenSettings = onSnapshot(
+    doc(kitchenDb, 'kitchenSettings', 'live'),
+    (snap) => {
+      if (snap.exists()) {
+        const mins = Number(snap.data().approxWaitMinutes);
+        if (Number.isFinite(mins) && mins >= 1) {
+          liveKitchenWaitMinutes = Math.round(mins);
+          updateHeaderControls();
+        }
+      }
+    },
+    (err) => {
+      console.warn('kitchenSettings listener warning:', err && err.message ? err.message : err);
+    }
+  );
+}
+
+async function updateLiveKitchenWait(nextMinutes) {
+  if (!kitchenDb || !isUnlocked) return;
+  const clamped = Math.max(2, Math.min(90, Math.round(Number(nextMinutes) || 10)));
+  liveKitchenWaitMinutes = clamped;
+  updateHeaderControls();
+  try {
+    await setDoc(doc(kitchenDb, 'kitchenSettings', 'live'), {
+      approxWaitMinutes: clamped,
+      updatedAt: Date.now(),
+      updatedBy: 'Staff'
+    });
+    showToast(`Live kitchen wait set to ~${clamped} mins (Approx.)`);
+  } catch (err) {
+    console.error('Failed to update live kitchen wait:', err);
+    showToast(err && err.message ? err.message : 'Unable to save live kitchen wait.');
+  }
+}
+
+// ==========================================
+// Orders Stream & Student Lookup
+// ==========================================
 async function resolveMissingStudentNames(orderList) {
   if (!kitchenDb || !isUnlocked) return;
   const uidsToFetch = [];
   for (const order of orderList) {
-    if (order && order.uid && !order.studentName && !order.customerName) {
-      if (!studentProfileCache.has(order.uid)) {
-        studentProfileCache.set(order.uid, null);
-        uidsToFetch.push(order.uid);
+    const uid = (order && (order.uid || order.userId)) || '';
+    if (uid && !order.studentName && !order.customerName) {
+      if (!studentProfileCache.has(uid)) {
+        studentProfileCache.set(uid, null);
+        uidsToFetch.push(uid);
       }
     }
   }
@@ -218,15 +386,44 @@ async function resolveMissingStudentNames(orderList) {
           });
           didUpdate = true;
         }
-      } catch {
-        // Keep null cache entry if lookup unavailable
-      }
+      } catch { }
     })
   );
 
   if (didUpdate && isUnlocked) {
     render();
+    renderNewOrderAlertModal();
   }
+}
+
+function enqueueAlertForOrder(orderId) {
+  if (!orderId) return;
+  if (activeAlertOrderId === orderId || alertQueue.includes(orderId)) return;
+  if (!activeAlertOrderId) {
+    const ord = orders.find((o) => o.id === orderId);
+    activeAlertOrderId = orderId;
+    alertModalPrepMinutes = getOrderPrepMinutes(ord);
+    startRepeatingLoudAlert();
+    renderNewOrderAlertModal();
+  } else {
+    alertQueue.push(orderId);
+  }
+}
+
+function advanceAlertQueue() {
+  stopRepeatingLoudAlert();
+  activeAlertOrderId = null;
+  while (alertQueue.length > 0) {
+    const nextId = alertQueue.shift();
+    const ord = orders.find((o) => o.id === nextId);
+    if (ord && normalizeKitchenStage(ord) === 'incoming') {
+      activeAlertOrderId = nextId;
+      alertModalPrepMinutes = getOrderPrepMinutes(ord);
+      startRepeatingLoudAlert();
+      break;
+    }
+  }
+  renderNewOrderAlertModal();
 }
 
 function subscribeToAllOrders() {
@@ -247,10 +444,10 @@ function subscribeToAllOrders() {
       const nextOrders = snapshot.docs
         .map((d) => ({ id: d.id, ...d.data() }))
         .filter((o) => getOrderCreatedMs(o) >= cutoffMs);
-      const newlyArrived = [];
 
+      const newlyArrived = [];
       for (const ord of nextOrders) {
-        if (hasInitialSnapshot && !knownOrderIds.has(ord.id) && normalizeKitchenStage(ord) === 'confirmed') {
+        if (hasInitialSnapshot && !knownOrderIds.has(ord.id) && normalizeKitchenStage(ord) === 'incoming') {
           newlyArrived.push(ord);
         }
         knownOrderIds.add(ord.id);
@@ -258,16 +455,20 @@ function subscribeToAllOrders() {
       hasInitialSnapshot = true;
 
       orders = nextOrders;
+
+      if (activeAlertOrderId) {
+        const currentAlertOrd = orders.find((o) => o.id === activeAlertOrderId);
+        if (!currentAlertOrd || normalizeKitchenStage(currentAlertOrd) !== 'incoming') {
+          advanceAlertQueue();
+        }
+      }
+
       if (newlyArrived.length > 0) {
-        playNewOrderChime();
-        showToast(
-          newlyArrived.length === 1
-            ? `New Order #${newlyArrived[0].id} received!`
-            : `${newlyArrived.length} new orders received!`
-        );
+        newlyArrived.forEach((o) => enqueueAlertForOrder(o.id));
       }
 
       render();
+      if (activeAlertOrderId) renderNewOrderAlertModal();
       resolveMissingStudentNames(nextOrders);
     },
     (err) => {
@@ -277,8 +478,399 @@ function subscribeToAllOrders() {
   );
 }
 
+// ==========================================
+// Refunds & Order Mutations
+// ==========================================
+async function acceptOrderWithPrepTime(orderId, prepMinutes) {
+  if (!kitchenDb || !orderId || updatingOrderIds.has(orderId)) return;
+  const mins = Math.max(1, Math.min(180, Math.round(Number(prepMinutes) || 10)));
+  const now = Date.now();
+  const estReadyAt = now + mins * 60000;
+
+  updatingOrderIds.add(orderId);
+  isAlertActionSubmitting = true;
+  if (activeAlertOrderId === orderId) {
+    stopRepeatingLoudAlert();
+  }
+  render();
+  renderNewOrderAlertModal();
+
+  try {
+    await updateDoc(doc(kitchenDb, 'orders', orderId), {
+      status: 'Being Prepared',
+      approxPrepMinutes: mins,
+      waitMinutes: mins,
+      estimatedReadyAt: estReadyAt,
+      arrivalTimeMs: estReadyAt,
+      prepTimeUpdatedAt: now
+    });
+    draftPrepMinutesByOrder.set(orderId, mins);
+    showToast(`Order #${orderId} accepted (~${mins} mins approx.)`);
+    if (activeAlertOrderId === orderId) {
+      advanceAlertQueue();
+    }
+  } catch (err) {
+    console.error('Failed to accept order:', err);
+    showToast(err && err.message ? err.message : 'Could not accept order.');
+  } finally {
+    updatingOrderIds.delete(orderId);
+    isAlertActionSubmitting = false;
+    render();
+    renderNewOrderAlertModal();
+  }
+}
+
+async function updateOrderApproxPrepTime(orderId, prepMinutes) {
+  if (!kitchenDb || !orderId || updatingOrderIds.has(orderId)) return;
+  const mins = Math.max(1, Math.min(180, Math.round(Number(prepMinutes) || 10)));
+  const now = Date.now();
+  const estReadyAt = now + mins * 60000;
+
+  updatingOrderIds.add(orderId);
+  render();
+
+  try {
+    await updateDoc(doc(kitchenDb, 'orders', orderId), {
+      approxPrepMinutes: mins,
+      waitMinutes: mins,
+      estimatedReadyAt: estReadyAt,
+      arrivalTimeMs: estReadyAt,
+      prepTimeUpdatedAt: now
+    });
+    draftPrepMinutesByOrder.set(orderId, mins);
+    showToast(`Updated Order #${orderId} approx. prep time to ~${mins} mins`);
+  } catch (err) {
+    console.error('Failed to update prep time:', err);
+    showToast(err && err.message ? err.message : 'Unable to update prep time.');
+  } finally {
+    updatingOrderIds.delete(orderId);
+    render();
+  }
+}
+
+async function transitionOrderStage(orderId, nextStatus) {
+  if (!kitchenDb || !orderId || updatingOrderIds.has(orderId)) return;
+  updatingOrderIds.add(orderId);
+  render();
+
+  try {
+    const now = Date.now();
+    const patch = { status: nextStatus };
+    if (nextStatus === 'Order Ready') {
+      patch.readyAt = now;
+    } else if (nextStatus === 'Picked Up') {
+      patch.approvedAt = now;
+    }
+    await updateDoc(doc(kitchenDb, 'orders', orderId), patch);
+    showToast(
+      nextStatus === 'Order Ready'
+        ? `Order #${orderId} marked Order Ready!`
+        : `Order #${orderId} handed over & Picked Up!`
+    );
+  } catch (err) {
+    console.error('Order transition failed:', err);
+    showToast(err && err.message ? err.message : 'Unable to update order status.');
+  } finally {
+    updatingOrderIds.delete(orderId);
+    render();
+  }
+}
+
+async function processOrderRefund({ orderId, targetStatus, reason }) {
+  if (!kitchenDb || !orderId) throw new Error('Order ID is required.');
+  const cleanReason = String(reason || 'Cancelled by canteen kitchen').trim().slice(0, 200);
+  const orderRef = doc(kitchenDb, 'orders', orderId);
+  const freshSnap = await getDoc(orderRef);
+
+  if (!freshSnap.exists()) {
+    throw new Error(`Order #${orderId} was not found.`);
+  }
+  const freshOrder = { id: freshSnap.id, ...freshSnap.data() };
+  if (freshOrder.refundStatus === 'refunded') {
+    throw new Error(`Order #${orderId} has already been refunded (${freshOrder.refundId || 'Refunded'}).`);
+  }
+
+  const totalAmount = getOrderTotal(freshOrder);
+  const targetUid = String(freshOrder.userId || freshOrder.uid || '').trim();
+  const nowMs = Date.now();
+
+  if (isRazorpayOrder(freshOrder)) {
+    const rzpPaymentId = String(freshOrder.razorpayPaymentId || freshOrder.transactionId || '').trim();
+    if (!rzpPaymentId || !rzpPaymentId.startsWith('pay_')) {
+      throw new Error('Missing valid Razorpay Payment ID (pay_...) for refund.');
+    }
+
+    const res = await fetch(`${VERCEL_API_BASE}/api/refund-razorpay-payment`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        razorpay_payment_id: rzpPaymentId,
+        amount: Math.round(totalAmount * 100),
+        reason: cleanReason,
+        orderId
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success || !data.refundId) {
+      throw new Error(data.error || 'Razorpay refund API call failed.');
+    }
+
+    await updateDoc(orderRef, {
+      status: targetStatus,
+      approvedAt: null,
+      refundId: data.refundId,
+      refundStatus: 'refunded',
+      cancelReason: cleanReason,
+      refundedAt: nowMs,
+      refundAmount: totalAmount
+    });
+    return { refundId: data.refundId, amount: totalAmount, method: 'Razorpay' };
+  }
+
+  // Wallet order refund inside atomic Firestore transaction
+  if (!targetUid) {
+    throw new Error('Missing student UID for Campus Wallet refund.');
+  }
+
+  const walletRefId = `WLT-REF-${orderId}-${nowMs.toString(36).toUpperCase()}`;
+  const userRef = doc(kitchenDb, 'users', targetUid);
+  const txnRef = doc(kitchenDb, 'wallet_transactions', walletRefId);
+
+  await runTransaction(kitchenDb, async (tx) => {
+    const [txOrderSnap, txUserSnap] = await Promise.all([tx.get(orderRef), tx.get(userRef)]);
+    if (!txOrderSnap.exists()) {
+      throw new Error(`Order #${orderId} no longer exists.`);
+    }
+    const txOrderData = txOrderSnap.data() || {};
+    if (txOrderData.refundStatus === 'refunded') {
+      throw new Error(`Order #${orderId} was already refunded.`);
+    }
+
+    if (txUserSnap.exists()) {
+      const userData = txUserSnap.data() || {};
+      const currentBal =
+        typeof userData.walletBalance === 'number'
+          ? userData.walletBalance
+          : typeof userData.balance === 'number'
+            ? userData.balance
+            : 0;
+      const existingHistory = Array.isArray(userData.walletHistory) ? userData.walletHistory : [];
+      const refundEntry = {
+        id: walletRefId,
+        uid: targetUid,
+        referenceId: walletRefId,
+        orderId,
+        type: 'REFUND',
+        amount: totalAmount,
+        paymentMethod: 'Campus Wallet Refund',
+        status: 'REFUNDED',
+        description: `Refund — Token #${orderId}`,
+        reason: cleanReason,
+        timestampMs: nowMs
+      };
+      tx.update(userRef, {
+        balance: increment(totalAmount),
+        walletBalance: currentBal + totalAmount,
+        walletHistory: [refundEntry, ...existingHistory].slice(0, 100),
+        updatedAt: serverTimestamp()
+      });
+    }
+
+    tx.set(txnRef, {
+      id: walletRefId,
+      uid: targetUid,
+      referenceId: walletRefId,
+      orderId,
+      type: 'REFUND',
+      amount: totalAmount,
+      paymentMethod: 'Campus Wallet Refund',
+      status: 'REFUNDED',
+      description: `Refund — Token #${orderId}`,
+      timestampMs: nowMs,
+      createdAt: serverTimestamp()
+    });
+
+    tx.update(orderRef, {
+      status: targetStatus,
+      approvedAt: null,
+      refundId: walletRefId,
+      refundStatus: 'refunded',
+      cancelReason: cleanReason,
+      refundedAt: nowMs,
+      refundAmount: totalAmount
+    });
+  });
+
+  return { refundId: walletRefId, amount: totalAmount, method: 'Campus Wallet' };
+}
+
+// ==========================================
+// QR Pickup Verification & Scanner
+// ==========================================
+function parseScannedQrText(rawText) {
+  const txt = String(rawText || '').trim();
+  if (!txt) return '';
+  if (txt.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(txt);
+      return String(parsed.orderId || parsed.tokenId || '').trim();
+    } catch {
+      return '';
+    }
+  }
+  if (txt.startsWith('VISHNU:')) {
+    const parts = txt.split(':');
+    return String(parts[1] || '').trim();
+  }
+  return txt.replace(/^#/, '');
+}
+
+async function stopQrCamera() {
+  if (qrScannerInstance) {
+    try {
+      if (qrScannerInstance.isScanning) {
+        await qrScannerInstance.stop();
+      }
+      await qrScannerInstance.clear();
+    } catch {
+      // Ignore cleanup warnings
+    }
+    qrScannerInstance = null;
+  }
+}
+
+async function verifyAndCompleteQrPickup(rawDecodedText) {
+  if (!kitchenDb || isProcessingScan) return;
+  const orderId = parseScannedQrText(rawDecodedText);
+  if (!orderId) {
+    playQrBlockedBuzz();
+    qrScanFeedback = {
+      type: 'error',
+      title: 'Unrecognized QR Code',
+      message: 'This QR code does not contain a valid Canoe & Cuisine Order Token.'
+    };
+    renderQrScannerModal();
+    return;
+  }
+
+  isProcessingScan = true;
+  renderQrScannerModal();
+
+  try {
+    const orderRef = doc(kitchenDb, 'orders', orderId);
+    const snap = await getDoc(orderRef);
+
+    if (!snap.exists()) {
+      playQrBlockedBuzz();
+      qrScanFeedback = {
+        type: 'error',
+        title: 'Order Not Found',
+        message: `Order #${orderId} was not found in Firestore.`
+      };
+      return;
+    }
+
+    const order = { id: snap.id, ...snap.data() };
+    const stage = normalizeKitchenStage(order);
+
+    if (stage === 'ready') {
+      const nowMs = Date.now();
+      await updateDoc(orderRef, {
+        status: 'Picked Up',
+        approvedAt: nowMs
+      });
+      await stopQrCamera();
+      playQrSuccessChime();
+      const { studentName, rollNumber } = getStudentDisplay(order);
+      qrScanFeedback = {
+        type: 'success',
+        title: `Handover Verified · #${order.id}`,
+        message: `${studentName} (${rollNumber}) · ${formatMoney(getOrderTotal(order))} marked Picked Up at ${formatClock(nowMs)}.`
+      };
+      showToast(`QR Verified: Order #${order.id} handed over!`);
+      return;
+    }
+
+    playQrBlockedBuzz();
+    if (stage === 'pickedup') {
+      const pickedTime = order.approvedAt ? formatClock(order.approvedAt) : 'earlier';
+      qrScanFeedback = {
+        type: 'error',
+        title: `Already Picked Up · #${order.id}`,
+        message: `Handover blocked! This order was already collected at ${pickedTime}. Screenshots cannot be claimed twice.`
+      };
+    } else if (stage === 'cancelled') {
+      qrScanFeedback = {
+        type: 'error',
+        title: `Order ${order.status} & Refunded`,
+        message: `Handover blocked! Order #${order.id} was ${order.status} (${order.cancelReason || 'Refunded'}).`
+      };
+    } else {
+      qrScanFeedback = {
+        type: 'error',
+        title: `Order Not Ready Yet · #${order.id}`,
+        message: `Current status is "${order.status}". Mark it "Order Ready" before scanning pickup.`
+      };
+    }
+  } catch (err) {
+    playQrBlockedBuzz();
+    qrScanFeedback = {
+      type: 'error',
+      title: 'Verification Failed',
+      message: err && err.message ? err.message : 'Unable to verify order in Firestore.'
+    };
+  } finally {
+    isProcessingScan = false;
+    renderQrScannerModal();
+  }
+}
+
+async function startQrCameraScanner() {
+  const readerEl = document.getElementById('kitchen-qr-reader');
+  if (!readerEl || typeof window.Html5Qrcode !== 'function') return;
+  await stopQrCamera();
+
+  try {
+    qrScannerInstance = new window.Html5Qrcode('kitchen-qr-reader');
+    await qrScannerInstance.start(
+      { facingMode: 'environment' },
+      { fps: 10, qrbox: { width: 220, height: 220 } },
+      (decodedText) => {
+        if (!isProcessingScan && isQrScannerOpen) {
+          verifyAndCompleteQrPickup(decodedText);
+        }
+      },
+      () => { }
+    );
+  } catch (err) {
+    console.warn('Camera scanner could not auto-start:', err);
+  }
+}
+
+function openQrScannerModal() {
+  isQrScannerOpen = true;
+  qrScanFeedback = null;
+  renderQrScannerModal();
+  startQrCameraScanner();
+}
+
+async function closeQrScannerModal() {
+  isQrScannerOpen = false;
+  qrScanFeedback = null;
+  await stopQrCamera();
+  const backdrop = document.getElementById('kitchen-qr-backdrop');
+  if (backdrop) {
+    backdrop.classList.remove('is-open');
+    backdrop.setAttribute('aria-hidden', 'true');
+  }
+}
+
+// ==========================================
+// UI Helpers & Renderers
+// ==========================================
 function getStudentDisplay(order) {
-  const cached = order.uid ? studentProfileCache.get(order.uid) : null;
+  const uid = (order && (order.uid || order.userId)) || '';
+  const cached = uid ? studentProfileCache.get(uid) : null;
   const studentName =
     order.studentName || order.customerName || (cached && cached.name) || 'Campus Student';
   const rollNumber = order.campusId || (cached && cached.campusId) || 'CAMPUS';
@@ -286,14 +878,15 @@ function getStudentDisplay(order) {
 }
 
 function renderPaymentBadge(order) {
-  const txId = String(order.transactionId || '').trim();
-  const method = String(order.paymentMethod || '').trim();
-  const isRazorpay = txId.startsWith('pay_') || /razorpay/i.test(method);
+  const txId = String(order.razorpayPaymentId || order.transactionId || '').trim();
+  const label = isRazorpayOrder(order)
+    ? order.paymentDetails || 'Razorpay'
+    : order.paymentDetails || 'Campus Wallet';
 
-  if (isRazorpay) {
+  if (isRazorpayOrder(order)) {
     return `
       <div class="kitchen-pay-row">
-        <span class="kitchen-pay-badge is-razorpay">${escapeHtml(method || 'Razorpay')}</span>
+        <span class="kitchen-pay-badge is-razorpay">${escapeHtml(label)}</span>
         <span class="kitchen-pay-id">Payment ID: <code>${escapeHtml(txId || 'N/A')}</code></span>
       </div>
     `;
@@ -301,53 +894,366 @@ function renderPaymentBadge(order) {
 
   return `
     <div class="kitchen-pay-row">
-      <span class="kitchen-pay-badge is-wallet">${escapeHtml(method || 'Campus Wallet')}</span>
+      <span class="kitchen-pay-badge is-wallet">${escapeHtml(label)}</span>
       ${txId ? `<span class="kitchen-pay-id">Ref: <code>${escapeHtml(txId)}</code></span>` : ''}
     </div>
   `;
 }
 
-function renderActionButton(order, stage) {
+function renderNewOrderAlertModal() {
+  const backdrop = document.getElementById('kitchen-new-order-backdrop');
+  const content = document.getElementById('kitchen-new-order-content');
+  if (!backdrop || !content) return;
+
+  if (!activeAlertOrderId) {
+    backdrop.classList.remove('is-open');
+    backdrop.setAttribute('aria-hidden', 'true');
+    return;
+  }
+
+  const order = orders.find((o) => o.id === activeAlertOrderId);
+  if (!order) {
+    backdrop.classList.remove('is-open');
+    backdrop.setAttribute('aria-hidden', 'true');
+    return;
+  }
+
+  const { studentName, rollNumber } = getStudentDisplay(order);
+  const items = Array.isArray(order.items) ? order.items : [];
+  const total = getOrderTotal(order);
+  const estReadyAt = Date.now() + alertModalPrepMinutes * 60000;
+
+  content.innerHTML = `
+    <div class="kitchen-alert-header">
+      <div>
+        <span class="kitchen-ringing-pill">🔔 New Order Received!</span>
+        <h2 id="kitchen-new-order-title">Token #${escapeHtml(order.id)}</h2>
+        <p class="kitchen-student-meta" style="color: #fed7aa; margin: 2px 0 0;">
+          <strong>${escapeHtml(studentName)}</strong> · Roll No: <strong>${escapeHtml(rollNumber)}</strong>
+        </p>
+      </div>
+      <div style="text-align: right;">
+        <div class="kitchen-alert-amount">${formatMoney(total)}</div>
+        <div style="font-size: 11.5px; color: #fed7aa;">${escapeHtml(order.slotLabel || 'ASAP')}</div>
+      </div>
+    </div>
+
+    <div class="kitchen-alert-body">
+      <ul class="order-items-list kitchen-items-list">
+        ${items
+          .map(
+            (item) => `
+            <li>
+              <span><strong>${Number(item.qty) || 1}×</strong> ${escapeHtml(item.name)}</span>
+              <span>${formatMoney((Number(item.price) || 0) * (Number(item.qty) || 1))}</span>
+            </li>
+          `
+          )
+          .join('')}
+      </ul>
+
+      ${renderPaymentBadge(order)}
+
+      <div class="kitchen-prep-picker">
+        <div class="kitchen-prep-picker-head">
+          <strong>Set Prep Time</strong>
+          <span class="kitchen-approx-note">Approximate time only · Est. ${formatClock(estReadyAt)}</span>
+        </div>
+        <div class="kitchen-prep-presets">
+          ${[5, 10, 15, 20, 30]
+            .map(
+              (m) => `
+              <button
+                type="button"
+                class="kitchen-prep-chip ${alertModalPrepMinutes === m ? 'active' : ''}"
+                data-alert-prep="${m}"
+              >
+                ${m}m
+              </button>
+            `
+            )
+            .join('')}
+          <div class="kitchen-prep-stepper">
+            <button type="button" class="kitchen-mini-step" data-alert-prep-step="-5">−</button>
+            <input
+              id="new-order-prep-input"
+              class="text-input kitchen-prep-num"
+              type="number"
+              min="1"
+              max="120"
+              value="${alertModalPrepMinutes}"
+            />
+            <button type="button" class="kitchen-mini-step" data-alert-prep-step="5">+</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="kitchen-alert-actions">
+        <button
+          type="button"
+          id="new-order-reject-btn"
+          class="btn kitchen-danger-btn"
+          ${isAlertActionSubmitting ? 'disabled' : ''}
+        >
+          Reject &amp; Refund
+        </button>
+        <button
+          type="button"
+          id="new-order-accept-btn"
+          class="btn kitchen-espresso-btn btn-lg"
+          style="flex: 1;"
+          ${isAlertActionSubmitting ? 'disabled' : ''}
+        >
+          ${isAlertActionSubmitting ? 'Accepting...' : `Accept Order (~${alertModalPrepMinutes}m)`}
+        </button>
+      </div>
+    </div>
+  `;
+
+  backdrop.classList.add('is-open');
+  backdrop.setAttribute('aria-hidden', 'false');
+}
+
+function renderRefundModal() {
+  const backdrop = document.getElementById('kitchen-refund-backdrop');
+  const content = document.getElementById('kitchen-refund-content');
+  if (!backdrop || !content) return;
+
+  if (!refundModalState) {
+    backdrop.classList.remove('is-open');
+    backdrop.setAttribute('aria-hidden', 'true');
+    return;
+  }
+
+  const order = orders.find((o) => o.id === refundModalState.orderId);
+  const { studentName, rollNumber } = order ? getStudentDisplay(order) : { studentName: 'Student', rollNumber: '' };
+  const total = order ? getOrderTotal(order) : 0;
+  const presets = ['Item out of stock', 'Kitchen closed', 'Ingredients unavailable', 'Unable to fulfill in time'];
+  const isRejected = refundModalState.targetStatus === 'Rejected';
+
+  content.innerHTML = `
+    <div style="padding: 22px 24px;">
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 12px;">
+        <div>
+          <p class="eyebrow">${isRejected ? 'REJECT ORDER & AUTO-REFUND' : 'CANCEL ORDER & AUTO-REFUND'}</p>
+          <h2 id="kitchen-refund-title" style="font-size: 20px; margin: 2px 0;">
+            Token #${escapeHtml(refundModalState.orderId)} · ${formatMoney(total)}
+          </h2>
+          <p style="font-size: 12.5px; color: var(--ink-secondary); margin: 2px 0 0;">
+            ${escapeHtml(studentName)} (${escapeHtml(rollNumber)}) · Refund via <strong>${order && isRazorpayOrder(order) ? 'Razorpay Refunds API' : 'Campus Wallet Credit'}</strong>
+          </p>
+        </div>
+        <button type="button" id="close-refund-modal-btn" class="icon-btn" ${refundModalState.submitting ? 'disabled' : ''}>✕</button>
+      </div>
+
+      ${refundModalState.error ? `<div class="auth-alert error" role="alert"><span>${escapeHtml(refundModalState.error)}</span></div>` : ''}
+
+      <form id="kitchen-refund-form">
+        <div class="field-group" style="margin-bottom: 12px;">
+          <label>Quick Reason</label>
+          <div class="kitchen-reason-chips">
+            ${presets
+              .map(
+                (r) => `
+                <button
+                  type="button"
+                  class="kitchen-prep-chip ${refundModalState.reason === r ? 'active' : ''}"
+                  data-refund-reason="${escapeHtml(r)}"
+                >
+                  ${escapeHtml(r)}
+                </button>
+              `
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="field-group" style="margin-bottom: 14px;">
+          <label for="kitchen-refund-reason-input">Reason / Custom Note (shown to student)</label>
+          <input
+            id="kitchen-refund-reason-input"
+            class="text-input"
+            type="text"
+            placeholder="e.g. Item out of stock"
+            value="${escapeHtml(refundModalState.reason)}"
+            required
+          />
+        </div>
+
+        <div style="display: flex; gap: 10px; justify-content: flex-end;">
+          <button type="button" id="cancel-refund-modal-btn" class="btn btn-secondary" ${refundModalState.submitting ? 'disabled' : ''}>
+            Back
+          </button>
+          <button type="submit" id="confirm-refund-submit-btn" class="btn kitchen-danger-btn" ${refundModalState.submitting ? 'disabled' : ''}>
+            ${refundModalState.submitting ? 'Processing Refund...' : `Confirm Refund (${formatMoney(total)})`}
+          </button>
+        </div>
+      </form>
+    </div>
+  `;
+
+  backdrop.classList.add('is-open');
+  backdrop.setAttribute('aria-hidden', 'false');
+}
+
+function renderQrScannerModal() {
+  const backdrop = document.getElementById('kitchen-qr-backdrop');
+  const content = document.getElementById('kitchen-qr-content');
+  if (!backdrop || !content) return;
+
+  if (!isQrScannerOpen) {
+    backdrop.classList.remove('is-open');
+    backdrop.setAttribute('aria-hidden', 'true');
+    return;
+  }
+
+  content.innerHTML = `
+    <div style="padding: 22px 24px;">
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px;">
+        <div>
+          <p class="eyebrow">COUNTER QR HANDOVER SCANNER</p>
+          <h2 id="kitchen-qr-title" style="font-size: 20px; margin: 2px 0;">Scan Student Pickup QR</h2>
+          <p style="font-size: 12.5px; color: var(--ink-secondary); margin: 2px 0 0;">
+            Verifies Order Ready status live in Firestore and blocks duplicate/cancelled claims.
+          </p>
+        </div>
+        <button type="button" id="close-qr-scanner-btn" class="icon-btn" aria-label="Close scanner">✕</button>
+      </div>
+
+      ${qrScanFeedback
+        ? `
+          <div class="kitchen-scan-result ${qrScanFeedback.type === 'success' ? 'is-success' : 'is-error'}" role="alert">
+            ${qrScanFeedback.type === 'success'
+              ? `<div class="glass-confirmed-circle" style="width: 48px; height: 48px; flex-shrink: 0;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="width: 24px; height: 24px;">
+                    <path class="glass-confirmed-check-path" d="M20 6 9 17 4 12" />
+                  </svg>
+                 </div>`
+              : `<div class="kitchen-scan-error-icon">!</div>`
+            }
+            <div>
+              <strong>${escapeHtml(qrScanFeedback.title)}</strong>
+              <div>${escapeHtml(qrScanFeedback.message)}</div>
+            </div>
+          </div>
+        `
+        : ''
+      }
+
+      <div id="kitchen-qr-reader" class="kitchen-qr-reader-box"></div>
+
+      <form id="kitchen-manual-qr-form" style="margin-top: 12px; display: flex; gap: 8px;">
+        <input
+          id="kitchen-manual-token-input"
+          class="text-input"
+          type="text"
+          placeholder="Or type Token ID (e.g. CR-512) or paste QR JSON"
+        />
+        <button type="submit" class="btn kitchen-espresso-btn" ${isProcessingScan ? 'disabled' : ''}>
+          ${isProcessingScan ? 'Checking...' : 'Verify'}
+        </button>
+      </form>
+    </div>
+  `;
+
+  backdrop.classList.add('is-open');
+  backdrop.setAttribute('aria-hidden', 'false');
+}
+
+function renderCardActions(order, stage) {
   const isBusy = updatingOrderIds.has(order.id);
-  if (stage === 'confirmed') {
+  const alreadyRefunded = order.refundStatus === 'refunded';
+
+  if (stage === 'incoming') {
     return `
-      <button
-        type="button"
-        class="btn kitchen-espresso-btn kitchen-action-btn"
-        data-kitchen-action="prepare"
-        data-order-id="${escapeHtml(order.id)}"
-        ${isBusy ? 'disabled' : ''}
-      >
-        ${isBusy ? 'Updating...' : 'Accept & Start Preparing'}
-      </button>
+      <div class="kitchen-card-btn-group">
+        <button
+          type="button"
+          class="btn kitchen-danger-btn btn-sm"
+          data-open-refund="${escapeHtml(order.id)}"
+          data-refund-status="Rejected"
+          ${isBusy || alreadyRefunded ? 'disabled' : ''}
+        >
+          Reject &amp; Refund
+        </button>
+        <button
+          type="button"
+          class="btn kitchen-espresso-btn kitchen-action-btn btn-sm"
+          data-open-alert="${escapeHtml(order.id)}"
+          ${isBusy ? 'disabled' : ''}
+        >
+          Accept &amp; Set Time
+        </button>
+      </div>
     `;
   }
+
   if (stage === 'preparing') {
     return `
-      <button
-        type="button"
-        class="btn kitchen-espresso-btn kitchen-action-btn"
-        data-kitchen-action="ready"
-        data-order-id="${escapeHtml(order.id)}"
-        ${isBusy ? 'disabled' : ''}
-      >
-        ${isBusy ? 'Updating...' : 'Mark Order Ready'}
-      </button>
+      <div class="kitchen-card-btn-group">
+        <button
+          type="button"
+          class="btn kitchen-danger-btn btn-sm"
+          data-open-refund="${escapeHtml(order.id)}"
+          data-refund-status="Cancelled"
+          ${isBusy || alreadyRefunded ? 'disabled' : ''}
+        >
+          Cancel &amp; Refund
+        </button>
+        <button
+          type="button"
+          class="btn kitchen-espresso-btn kitchen-action-btn btn-sm"
+          data-kitchen-action="ready"
+          data-order-id="${escapeHtml(order.id)}"
+          ${isBusy ? 'disabled' : ''}
+        >
+          ${isBusy ? 'Updating...' : 'Mark Order Ready'}
+        </button>
+      </div>
     `;
   }
+
   if (stage === 'ready') {
     return `
-      <button
-        type="button"
-        class="btn kitchen-espresso-btn kitchen-action-btn"
-        data-kitchen-action="pickup"
-        data-order-id="${escapeHtml(order.id)}"
-        ${isBusy ? 'disabled' : ''}
-      >
-        ${isBusy ? 'Confirming...' : 'Confirm Handover'}
-      </button>
+      <div class="kitchen-card-btn-group">
+        <button
+          type="button"
+          class="btn kitchen-danger-btn btn-sm"
+          data-open-refund="${escapeHtml(order.id)}"
+          data-refund-status="Cancelled"
+          ${isBusy || alreadyRefunded ? 'disabled' : ''}
+        >
+          Cancel &amp; Refund
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm"
+          data-open-qr-scanner="true"
+          ${isBusy ? 'disabled' : ''}
+        >
+          Scan Pickup QR
+        </button>
+        <button
+          type="button"
+          class="btn kitchen-espresso-btn kitchen-action-btn btn-sm"
+          data-kitchen-action="pickup"
+          data-order-id="${escapeHtml(order.id)}"
+          ${isBusy ? 'disabled' : ''}
+        >
+          ${isBusy ? 'Confirming...' : 'Manual Handover'}
+        </button>
+      </div>
     `;
   }
+
+  if (stage === 'cancelled') {
+    return `
+      <span class="status-pill" style="background: rgba(254, 226, 226, 0.9); color: #b91c1c;">
+        ${escapeHtml(order.status)} · Refunded (${escapeHtml(order.refundId || 'Wallet')})
+      </span>
+    `;
+  }
+
   const pickedTime = order.approvedAt ? formatClock(order.approvedAt) : formatClock(getOrderCreatedMs(order));
   return `<span class="status-pill approved">Picked Up · ${pickedTime}</span>`;
 }
@@ -362,7 +1268,7 @@ function renderLoginGate() {
         <p class="eyebrow">CANTEEN COUNTER OPERATIONS</p>
         <h1>Staff Kitchen Portal</h1>
         <p class="form-sub">
-          Enter the Kitchen Staff PIN to unlock the live order queue, audio alerts, and order handover controls.
+          Enter the Kitchen Staff PIN to unlock live order alerts, audio chimes, refund controls, and pickup QR scanning.
         </p>
 
         ${pinError ? `<div class="auth-alert error" role="alert"><span>${escapeHtml(pinError)}</span></div>` : ''}
@@ -411,27 +1317,31 @@ function renderLoginGate() {
 function renderDashboard() {
   const startOfToday = getStartOfTodayMs();
   const todaysOrders = orders.filter((o) => getOrderCreatedMs(o) >= startOfToday);
-  const todaysRevenue = todaysOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+  const todaysNetRevenue = todaysOrders
+    .filter((o) => normalizeKitchenStage(o) !== 'cancelled' && o.refundStatus !== 'refunded')
+    .reduce((sum, o) => sum + getOrderTotal(o), 0);
 
   const grouped = {
-    confirmed: [],
+    incoming: [],
     preparing: [],
     ready: [],
-    pickedup: []
+    pickedup: [],
+    cancelled: []
   };
 
   for (const order of orders) {
     grouped[normalizeKitchenStage(order)].push(order);
   }
 
-  const activeInKitchenCount = grouped.confirmed.length + grouped.preparing.length;
+  const activeInKitchenCount = grouped.incoming.length + grouped.preparing.length;
   const readyCount = grouped.ready.length;
 
   const tabs = [
-    { id: 'confirmed', label: 'New / Confirmed', count: grouped.confirmed.length },
-    { id: 'preparing', label: 'Being Prepared', count: grouped.preparing.length },
-    { id: 'ready', label: 'Order Ready', count: grouped.ready.length },
-    { id: 'pickedup', label: 'Picked Up', count: grouped.pickedup.length }
+    { id: 'incoming', label: 'Incoming', count: grouped.incoming.length },
+    { id: 'preparing', label: 'Preparing', count: grouped.preparing.length },
+    { id: 'ready', label: 'Ready for Pickup', count: grouped.ready.length },
+    { id: 'pickedup', label: 'Picked Up', count: grouped.pickedup.length },
+    { id: 'cancelled', label: 'Rejected / Cancelled', count: grouped.cancelled.length }
   ];
 
   const currentOrders = grouped[activeTab] || [];
@@ -444,7 +1354,7 @@ function renderDashboard() {
       </div>
       <div class="kitchen-live-pill">
         <span class="status-dot"></span>
-        <span>Real-Time Sync Active</span>
+        <span>Real-Time Sync · Live Wait ~${liveKitchenWaitMinutes}m (Approx.)</span>
       </div>
     </div>
 
@@ -462,8 +1372,8 @@ function renderDashboard() {
         <div class="kitchen-stat-val" style="color: #047857;">${readyCount}</div>
       </div>
       <div class="kitchen-stat-card">
-        <div class="metric-label">Today's Revenue</div>
-        <div class="kitchen-stat-val">${formatMoney(todaysRevenue)}</div>
+        <div class="metric-label">Today's Net Revenue</div>
+        <div class="kitchen-stat-val">${formatMoney(todaysNetRevenue)}</div>
       </div>
     </section>
 
@@ -490,7 +1400,7 @@ function renderDashboard() {
       ? `
         <div class="empty-state">
           <h3>No orders in "${escapeHtml((tabs.find((t) => t.id === activeTab) || {}).label || activeTab)}"</h3>
-          <p>Incoming prepaid campus orders will appear here automatically with a chime alert.</p>
+          <p>Incoming prepaid orders will trigger a loud chime and popup automatically.</p>
         </div>
       `
       : `
@@ -501,22 +1411,32 @@ function renderDashboard() {
               const createdMs = getOrderCreatedMs(order);
               const { studentName, rollNumber } = getStudentDisplay(order);
               const items = Array.isArray(order.items) ? order.items : [];
+              const total = getOrderTotal(order);
+              const prepMins = getOrderPrepMinutes(order);
+              const draftPrep = draftPrepMinutesByOrder.get(order.id) ?? prepMins;
+              const estReadyMs = getOrderEstimatedReadyMs(order);
+              const isBusy = updatingOrderIds.has(order.id);
+
               const statusBadgeText =
-                stage === 'confirmed'
+                stage === 'incoming'
                   ? 'Order Confirmed'
                   : stage === 'preparing'
                     ? 'Being Prepared'
                     : stage === 'ready'
                       ? 'Order Ready'
-                      : 'Picked Up';
+                      : stage === 'cancelled'
+                        ? order.status
+                        : 'Picked Up';
               const statusBadgeClass =
-                stage === 'confirmed'
+                stage === 'incoming'
                   ? 'paid'
                   : stage === 'preparing'
                     ? 'preparing'
                     : stage === 'ready'
                       ? 'ready'
-                      : 'approved';
+                      : stage === 'pickedup'
+                        ? 'approved'
+                        : '';
 
               return `
                 <article class="order-card kitchen-order-card">
@@ -527,7 +1447,7 @@ function renderDashboard() {
                         <strong>${escapeHtml(studentName)}</strong> · Roll No: <strong>${escapeHtml(rollNumber)}</strong>
                       </div>
                     </div>
-                    <span class="status-pill ${statusBadgeClass}">${statusBadgeText}</span>
+                    <span class="status-pill ${statusBadgeClass}" ${stage === 'cancelled' ? 'style="background: rgba(254, 226, 226, 0.9); color: #b91c1c;"' : ''}>${escapeHtml(statusBadgeText)}</span>
                   </div>
 
                   <div class="kitchen-order-submeta">
@@ -553,12 +1473,53 @@ function renderDashboard() {
 
                   ${renderPaymentBadge(order)}
 
+                  ${stage === 'preparing'
+                    ? `
+                      <div class="kitchen-inline-prep-box">
+                        <div class="kitchen-inline-prep-head">
+                          <span>Approx. ~<strong>${prepMins} mins</strong> · Est. Ready <strong>${formatClock(estReadyMs)}</strong></span>
+                          <span class="kitchen-approx-note">Approximate time only</span>
+                        </div>
+                        <div class="kitchen-inline-prep-controls">
+                          <button type="button" class="kitchen-mini-step" data-card-prep-delta="-5" data-order-id="${escapeHtml(order.id)}" ${isBusy ? 'disabled' : ''}>−5m</button>
+                          <button type="button" class="kitchen-mini-step" data-card-prep-delta="5" data-order-id="${escapeHtml(order.id)}" ${isBusy ? 'disabled' : ''}>+5m</button>
+                          <button type="button" class="kitchen-mini-step" data-card-prep-delta="10" data-order-id="${escapeHtml(order.id)}" ${isBusy ? 'disabled' : ''}>+10m</button>
+                          <input
+                            id="prep-input-${escapeHtml(order.id)}"
+                            class="text-input kitchen-prep-num"
+                            type="number"
+                            min="1"
+                            max="180"
+                            value="${draftPrep}"
+                            ${isBusy ? 'disabled' : ''}
+                          />
+                          <button
+                            type="button"
+                            class="btn btn-secondary btn-sm"
+                            data-update-card-prep="${escapeHtml(order.id)}"
+                            ${isBusy ? 'disabled' : ''}
+                          >
+                            Update Approx. Time
+                          </button>
+                        </div>
+                      </div>
+                    `
+                    : stage === 'cancelled'
+                      ? `
+                        <div class="kitchen-cancelled-note">
+                          <strong>Reason:</strong> ${escapeHtml(order.cancelReason || 'Cancelled by canteen')}
+                          ${order.refundStatus === 'refunded' ? ` · <strong>Refunded:</strong> ${formatMoney(order.refundAmount || total)} (${escapeHtml(order.refundId || 'Credited')})` : ''}
+                        </div>
+                      `
+                      : ''
+                  }
+
                   <div class="kitchen-card-footer">
                     <div class="kitchen-order-total">
                       <span>Order Total</span>
-                      <strong>${formatMoney(order.total)}</strong>
+                      <strong>${formatMoney(total)}</strong>
                     </div>
-                    ${renderActionButton(order, stage)}
+                    ${renderCardActions(order, stage)}
                   </div>
                 </article>
               `;
@@ -574,13 +1535,23 @@ function updateHeaderControls() {
   if (clockEl) clockEl.textContent = formatClock(Date.now());
 
   const logoutBtn = document.getElementById('kitchen-logout-btn');
-  if (logoutBtn) {
-    logoutBtn.classList.toggle('hidden', !isUnlocked);
-  }
+  if (logoutBtn) logoutBtn.classList.toggle('hidden', !isUnlocked);
+
+  const testAlertBtn = document.getElementById('kitchen-test-alert-btn');
+  if (testAlertBtn) testAlertBtn.classList.toggle('hidden', !isUnlocked);
+
+  const scannerBtn = document.getElementById('kitchen-open-scanner-btn');
+  if (scannerBtn) scannerBtn.classList.toggle('hidden', !isUnlocked);
+
+  const waitPill = document.getElementById('kitchen-live-wait-pill');
+  if (waitPill) waitPill.classList.toggle('hidden', !isUnlocked);
+
+  const waitVal = document.getElementById('kitchen-live-wait-val');
+  if (waitVal) waitVal.textContent = `~${liveKitchenWaitMinutes}m`;
 
   const soundBtn = document.getElementById('kitchen-sound-btn');
   if (soundBtn) {
-    soundBtn.textContent = soundEnabled ? 'Sound On' : 'Muted';
+    soundBtn.textContent = soundEnabled ? 'Sound: ON' : 'Sound: OFF';
     soundBtn.setAttribute('aria-pressed', soundEnabled ? 'true' : 'false');
   }
 }
@@ -592,40 +1563,13 @@ function render() {
   main.innerHTML = isUnlocked ? renderDashboard() : renderLoginGate();
 }
 
-async function handleOrderStatusTransition(orderId, action) {
-  if (!kitchenDb || !orderId || updatingOrderIds.has(orderId)) return;
-
-  const statusMap = {
-    prepare: { status: 'Being Prepared', toast: `Order #${orderId} moved to Being Prepared` },
-    ready: { status: 'Order Ready', toast: `Order #${orderId} marked Order Ready!` },
-    pickup: { status: 'Picked Up', toast: `Order #${orderId} handed over & Picked Up!` }
-  };
-  const next = statusMap[action];
-  if (!next) return;
-
-  updatingOrderIds.add(orderId);
-  render();
-
-  try {
-    const patch = { status: next.status };
-    if (next.status === 'Picked Up') {
-      patch.approvedAt = Date.now();
-    }
-    await updateDoc(doc(kitchenDb, 'orders', orderId), patch);
-    showToast(next.toast);
-  } catch (err) {
-    console.error('Failed to update kitchen order status:', err);
-    showToast(err && err.message ? err.message : 'Unable to update order status.');
-  } finally {
-    updatingOrderIds.delete(orderId);
-    render();
-  }
-}
-
+// ==========================================
+// Event Delegation
+// ==========================================
 document.addEventListener('click', async (e) => {
   const tabBtn = e.target.closest('[data-kitchen-tab]');
   if (tabBtn) {
-    activeTab = tabBtn.dataset.kitchenTab || 'confirmed';
+    activeTab = tabBtn.dataset.kitchenTab || 'incoming';
     render();
     return;
   }
@@ -633,7 +1577,158 @@ document.addEventListener('click', async (e) => {
   const actionBtn = e.target.closest('[data-kitchen-action]');
   if (actionBtn) {
     unlockAudioContext();
-    await handleOrderStatusTransition(actionBtn.dataset.orderId, actionBtn.dataset.kitchenAction);
+    const act = actionBtn.dataset.kitchenAction;
+    const orderId = actionBtn.dataset.orderId;
+    if (act === 'ready') await transitionOrderStage(orderId, 'Order Ready');
+    else if (act === 'pickup') await transitionOrderStage(orderId, 'Picked Up');
+    return;
+  }
+
+  const openAlertBtn = e.target.closest('[data-open-alert]');
+  if (openAlertBtn) {
+    unlockAudioContext();
+    const orderId = openAlertBtn.dataset.openAlert;
+    const ord = orders.find((o) => o.id === orderId);
+    if (ord) {
+      activeAlertOrderId = orderId;
+      alertModalPrepMinutes = getOrderPrepMinutes(ord);
+      renderNewOrderAlertModal();
+    }
+    return;
+  }
+
+  const alertPresetBtn = e.target.closest('[data-alert-prep]');
+  if (alertPresetBtn) {
+    alertModalPrepMinutes = Number(alertPresetBtn.dataset.alertPrep) || 10;
+    renderNewOrderAlertModal();
+    return;
+  }
+
+  const alertStepBtn = e.target.closest('[data-alert-prep-step]');
+  if (alertStepBtn) {
+    const delta = Number(alertStepBtn.dataset.alertPrepStep) || 0;
+    alertModalPrepMinutes = Math.max(1, Math.min(120, alertModalPrepMinutes + delta));
+    renderNewOrderAlertModal();
+    return;
+  }
+
+  if (e.target.id === 'new-order-accept-btn' && activeAlertOrderId) {
+    const numInput = document.getElementById('new-order-prep-input');
+    const mins = numInput ? Number(numInput.value) : alertModalPrepMinutes;
+    await acceptOrderWithPrepTime(activeAlertOrderId, mins);
+    return;
+  }
+
+  if (e.target.id === 'new-order-reject-btn' && activeAlertOrderId) {
+    const targetOrderId = activeAlertOrderId;
+    stopRepeatingLoudAlert();
+    activeAlertOrderId = null;
+    renderNewOrderAlertModal();
+    refundModalState = {
+      orderId: targetOrderId,
+      targetStatus: 'Rejected',
+      reason: 'Item out of stock',
+      submitting: false,
+      error: ''
+    };
+    renderRefundModal();
+    return;
+  }
+
+  const cardPrepDeltaBtn = e.target.closest('[data-card-prep-delta]');
+  if (cardPrepDeltaBtn) {
+    const orderId = cardPrepDeltaBtn.dataset.orderId;
+    const delta = Number(cardPrepDeltaBtn.dataset.cardPrepDelta) || 0;
+    const ord = orders.find((o) => o.id === orderId);
+    const current = draftPrepMinutesByOrder.get(orderId) ?? getOrderPrepMinutes(ord);
+    const nextVal = Math.max(1, Math.min(180, current + delta));
+    draftPrepMinutesByOrder.set(orderId, nextVal);
+    await updateOrderApproxPrepTime(orderId, nextVal);
+    return;
+  }
+
+  const updateCardPrepBtn = e.target.closest('[data-update-card-prep]');
+  if (updateCardPrepBtn) {
+    const orderId = updateCardPrepBtn.dataset.updateCardPrep;
+    const inputEl = document.getElementById(`prep-input-${orderId}`);
+    const val = Number(inputEl ? inputEl.value : 10);
+    await updateOrderApproxPrepTime(orderId, val);
+    return;
+  }
+
+  const openRefundBtn = e.target.closest('[data-open-refund]');
+  if (openRefundBtn) {
+    const orderId = openRefundBtn.dataset.openRefund;
+    const targetStatus = openRefundBtn.dataset.refundStatus || 'Cancelled';
+    refundModalState = {
+      orderId,
+      targetStatus,
+      reason: 'Item out of stock',
+      submitting: false,
+      error: ''
+    };
+    renderRefundModal();
+    return;
+  }
+
+  const reasonPresetBtn = e.target.closest('[data-refund-reason]');
+  if (reasonPresetBtn && refundModalState && !refundModalState.submitting) {
+    refundModalState.reason = reasonPresetBtn.dataset.refundReason || '';
+    renderRefundModal();
+    return;
+  }
+
+  if (
+    (e.target.id === 'close-refund-modal-btn' ||
+      e.target.id === 'cancel-refund-modal-btn' ||
+      e.target.id === 'kitchen-refund-backdrop') &&
+    refundModalState &&
+    !refundModalState.submitting
+  ) {
+    refundModalState = null;
+    renderRefundModal();
+    return;
+  }
+
+  if (e.target.id === 'kitchen-open-scanner-btn' || e.target.closest('[data-open-qr-scanner]')) {
+    unlockAudioContext();
+    openQrScannerModal();
+    return;
+  }
+
+  if (e.target.id === 'close-qr-scanner-btn' || e.target.id === 'kitchen-qr-backdrop') {
+    await closeQrScannerModal();
+    return;
+  }
+
+  if (e.target.id === 'kitchen-wait-dec-btn') {
+    await updateLiveKitchenWait(liveKitchenWaitMinutes - 2);
+    return;
+  }
+
+  if (e.target.id === 'kitchen-wait-inc-btn') {
+    await updateLiveKitchenWait(liveKitchenWaitMinutes + 2);
+    return;
+  }
+
+  if (e.target.id === 'kitchen-test-alert-btn') {
+    unlockAudioContext();
+    playLoudKitchenBell();
+    showToast('Loud kitchen alert tone tested!');
+    return;
+  }
+
+  if (e.target.id === 'kitchen-sound-btn') {
+    soundEnabled = !soundEnabled;
+    localStorage.setItem(SOUND_PREF_KEY, String(soundEnabled));
+    if (soundEnabled) {
+      unlockAudioContext();
+      playLoudKitchenBell();
+    } else {
+      stopRepeatingLoudAlert();
+    }
+    updateHeaderControls();
+    showToast(soundEnabled ? 'Kitchen alert sound ON' : 'Kitchen alert sound OFF');
     return;
   }
 
@@ -651,22 +1746,19 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  if (e.target.id === 'kitchen-sound-btn') {
-    soundEnabled = !soundEnabled;
-    localStorage.setItem(SOUND_PREF_KEY, String(soundEnabled));
-    if (soundEnabled) {
-      unlockAudioContext();
-      playNewOrderChime();
-    }
-    updateHeaderControls();
-    showToast(soundEnabled ? 'Kitchen order chimes enabled' : 'Kitchen order chimes muted');
-    return;
-  }
-
   if (e.target.id === 'kitchen-logout-btn') {
+    stopRepeatingLoudAlert();
+    activeAlertOrderId = null;
+    alertQueue = [];
+    refundModalState = null;
+    await closeQrScannerModal();
     if (unsubscribeOrders) {
       unsubscribeOrders();
       unsubscribeOrders = null;
+    }
+    if (unsubscribeKitchenSettings) {
+      unsubscribeKitchenSettings();
+      unsubscribeKitchenSettings = null;
     }
     isUnlocked = false;
     orders = [];
@@ -676,6 +1768,8 @@ document.addEventListener('click', async (e) => {
     if (kitchenAuth && kitchenAuth.currentUser) {
       await signOut(kitchenAuth).catch(() => {});
     }
+    renderNewOrderAlertModal();
+    renderRefundModal();
     render();
     showToast('Signed out of Kitchen Portal');
   }
@@ -688,47 +1782,88 @@ document.addEventListener('input', (e) => {
       pinError = '';
       document.querySelectorAll('.kitchen-gate-card .auth-alert.error').forEach((el) => el.remove());
     }
+  } else if (e.target.id === 'new-order-prep-input') {
+    const val = Math.max(1, Math.min(120, Math.round(Number(e.target.value) || 1)));
+    alertModalPrepMinutes = val;
+  } else if (e.target.id === 'kitchen-refund-reason-input' && refundModalState) {
+    refundModalState.reason = e.target.value;
+  } else if (e.target.id && e.target.id.startsWith('prep-input-')) {
+    const orderId = e.target.id.replace('prep-input-', '');
+    const val = Math.max(1, Math.min(180, Math.round(Number(e.target.value) || 1)));
+    draftPrepMinutesByOrder.set(orderId, val);
   }
 });
 
 document.addEventListener('submit', async (e) => {
-  if (e.target.id !== 'kitchen-pin-form') return;
-  e.preventDefault();
-  if (isSubmittingPin) return;
+  if (e.target.id === 'kitchen-pin-form') {
+    e.preventDefault();
+    if (isSubmittingPin) return;
 
-  isSubmittingPin = true;
-  pinError = '';
-  unlockAudioContext();
-
-  try {
-    const pinInput = document.getElementById('kitchen-pin-input');
-    const submittedPin = String(pinInput ? pinInput.value : '').trim();
-    pinDraft = pinInput ? pinInput.value : submittedPin;
-
-    if (!submittedPin) {
-      pinError = 'Please enter the Staff Access PIN.';
-      return;
-    }
-
-    if (!isFirebaseConfigured() || !kitchenAuth || !kitchenDb) {
-      pinError = 'Firebase is not configured.';
-      return;
-    }
-
-    render();
-    const authData = await authenticateStaffPin(submittedPin);
-    await signInWithCustomToken(kitchenAuth, authData.customToken);
-    localStorage.setItem(KITCHEN_AUTH_FLAG_KEY, 'true');
-    isUnlocked = true;
-    pinDraft = '';
+    isSubmittingPin = true;
     pinError = '';
-    subscribeToAllOrders();
-    showToast('Kitchen Staff Dashboard unlocked');
-  } catch (err) {
-    pinError = err && err.message ? err.message : 'Unable to unlock Kitchen Dashboard.';
-  } finally {
-    isSubmittingPin = false;
-    render();
+    unlockAudioContext();
+
+    try {
+      const pinInput = document.getElementById('kitchen-pin-input');
+      const submittedPin = String(pinInput ? pinInput.value : '').trim();
+      pinDraft = pinInput ? pinInput.value : submittedPin;
+
+      if (!submittedPin) {
+        pinError = 'Please enter the Staff Access PIN.';
+        return;
+      }
+
+      if (!isFirebaseConfigured() || !kitchenAuth || !kitchenDb) {
+        pinError = 'Firebase is not configured.';
+        return;
+      }
+
+      render();
+      const authData = await authenticateStaffPin(submittedPin);
+      await signInWithCustomToken(kitchenAuth, authData.customToken);
+      localStorage.setItem(KITCHEN_AUTH_FLAG_KEY, 'true');
+      isUnlocked = true;
+      pinDraft = '';
+      pinError = '';
+      subscribeToKitchenSettings();
+      subscribeToAllOrders();
+      showToast('Kitchen Staff Dashboard unlocked · Audio alerts armed');
+    } catch (err) {
+      pinError = err && err.message ? err.message : 'Unable to unlock Kitchen Dashboard.';
+    } finally {
+      isSubmittingPin = false;
+      render();
+    }
+  } else if (e.target.id === 'kitchen-refund-form' && refundModalState) {
+    e.preventDefault();
+    if (refundModalState.submitting) return;
+    refundModalState.submitting = true;
+    refundModalState.error = '';
+    renderRefundModal();
+
+    try {
+      const reasonInput = document.getElementById('kitchen-refund-reason-input');
+      const finalReason = String(reasonInput ? reasonInput.value : refundModalState.reason).trim();
+      const result = await processOrderRefund({
+        orderId: refundModalState.orderId,
+        targetStatus: refundModalState.targetStatus,
+        reason: finalReason || 'Cancelled by canteen kitchen'
+      });
+      const doneId = refundModalState.orderId;
+      refundModalState = null;
+      renderRefundModal();
+      showToast(`Order #${doneId} refunded (${formatMoney(result.amount)} via ${result.method} · ${result.refundId})`);
+    } catch (err) {
+      refundModalState.submitting = false;
+      refundModalState.error = err && err.message ? err.message : 'Refund failed. Please verify and retry.';
+      renderRefundModal();
+    }
+  } else if (e.target.id === 'kitchen-manual-qr-form') {
+    e.preventDefault();
+    const inputEl = document.getElementById('kitchen-manual-token-input');
+    if (inputEl && inputEl.value.trim()) {
+      await verifyAndCompleteQrPickup(inputEl.value.trim());
+    }
   }
 });
 
@@ -740,20 +1875,26 @@ if (kitchenAuth) {
         const tokenResult = await user.getIdTokenResult();
         if (tokenResult && (tokenResult.claims.staff || tokenResult.claims.admin)) {
           isUnlocked = true;
+          subscribeToKitchenSettings();
           subscribeToAllOrders();
           render();
           return;
         }
       } catch {
-        // Fallback to PIN gate if token check fails
+        // Fallback to PIN gate
       }
     }
     if (!user && isUnlocked) {
+      stopRepeatingLoudAlert();
       isUnlocked = false;
       orders = [];
       if (unsubscribeOrders) {
         unsubscribeOrders();
         unsubscribeOrders = null;
+      }
+      if (unsubscribeKitchenSettings) {
+        unsubscribeKitchenSettings();
+        unsubscribeKitchenSettings = null;
       }
       render();
     }

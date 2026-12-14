@@ -315,20 +315,36 @@ module.exports = async (req, res) => {
       }
 
       const nowMs = Date.now();
+      const totalAmount = Number(sessionData && sessionData.amount ? sessionData.amount : draft.total);
+      const approxPrepMinutes = Math.max(1, Math.min(180, Math.round(Number(draft.approxPrepMinutes || draft.waitMinutes) || 5)));
+      const estimatedReadyAt = Number(draft.estimatedReadyAt || draft.arrivalTimeMs) || (nowMs + approxPrepMinutes * 60000);
       const paidOrder = {
         id: orderId,
         uid: resolvedUid,
+        userId: resolvedUid,
         campusId: String((sessionData && sessionData.campusId) || draft.campusId || 'CAMPUS').slice(0, 32),
+        ...(draft.studentName ? { studentName: String(draft.studentName).slice(0, 100) } : {}),
         createdAt: Number(draft.createdAt) || nowMs,
-        arrivalTimeMs: Number(draft.arrivalTimeMs) || nowMs + 7 * 60000,
-        waitMinutes: Math.max(0, Math.min(180, Math.round(Number(draft.waitMinutes) || 5))),
+        arrivalTimeMs: estimatedReadyAt,
+        waitMinutes: approxPrepMinutes,
+        approxPrepMinutes,
+        estimatedReadyAt,
+        prepTimeUpdatedAt: null,
+        readyAt: null,
         slotLabel: String(draft.slotLabel || 'ASAP (Live Kitchen Queue)').slice(0, 80),
         counter: String(draft.counter || 'Counter A · Lake View').slice(0, 80),
-        status: 'Paid',
+        status: 'Order Confirmed',
         approvedAt: null,
-        paymentMethod: paymentMethodLabel,
+        paymentMethod: 'razorpay',
+        paymentDetails: paymentMethodLabel,
+        razorpayPaymentId,
         transactionId: razorpayPaymentId,
-        total: Number(sessionData && sessionData.amount ? sessionData.amount : draft.total),
+        total: totalAmount,
+        totalAmount,
+        refundId: null,
+        refundStatus: 'none',
+        cancelReason: null,
+        refundedAt: null,
         items: sanitizeOrderItems(draft.items)
       };
 

@@ -37,27 +37,44 @@ service cloud.firestore {
     //   - email: string (required, valid @vishnu.edu.in email matching auth token for non-admin, <= 120 chars)
     //   - balance: number (required, >= 0 and <= 50000; on create 0 or 500 for non-admin;
     //              non-admin updates cannot increase balance to prevent inflation)
+    //   - walletBalance: number (optional, >= 0 and <= 50000; staff-updatable for refunds)
+    //   - walletHistory: list (optional, <= 100 items; staff-updatable for refund ledger entries)
     //   - createdAt: timestamp (optional, immutable)
     //   - updatedAt: timestamp (optional, recent timestamp on write)
     //
     // Collection: orders
     // Document ID: {orderId} (auto-ID or token e.g., "CR-501")
-    // Fields (all required; only status & approvedAt may change on update):
+    // Fields:
     //   - id: string (required, immutable, 1..32 chars)
     //   - uid: string (required, immutable, 1..128 chars, must equal request.auth.uid on create)
+    //   - userId: string (optional, immutable, 1..128 chars, must equal uid if present)
     //   - campusId: string (required, immutable, 2..32 chars, alphanumeric/hyphen)
+    //   - studentName: string or null (optional, <= 100 chars)
     //   - createdAt: timestamp or int epoch ms (required, immutable, recent on create)
-    //   - arrivalTimeMs: int (required, immutable, epoch ms within [now-1m, now+24h] on create)
-    //   - waitMinutes: int (required, immutable, 0..180)
+    //   - arrivalTimeMs: int (required, epoch ms; within [now-1m, now+24h] on create)
+    //   - waitMinutes: int (required, 0..180)
+    //   - approxPrepMinutes: int (optional, 0..180)
+    //   - estimatedReadyAt: null, timestamp, or int epoch ms (optional)
+    //   - prepTimeUpdatedAt: null, timestamp, or int epoch ms (optional)
+    //   - readyAt: null, timestamp, or int epoch ms (optional)
     //   - slotLabel: string (required, immutable, 1..80 chars)
     //   - counter: string (required, immutable, 1..80 chars)
-    //   - status: string (required; initial 'Paid', 'Preparing', or 'Scheduled';
-    //             transitions to 'Preparing', 'Being Prepared', 'Ready for Pickup',
-    //             'Order Ready', 'Approved & Picked Up', or 'Picked Up')
+    //   - status: string (required; initial 'Order Confirmed', 'Pending Acceptance', 'Paid',
+    //             'Preparing', or 'Scheduled'; transitions to 'Preparing', 'Being Prepared',
+    //             'Ready for Pickup', 'Order Ready', 'Approved & Picked Up', 'Picked Up',
+    //             'Rejected', or 'Cancelled')
     //   - approvedAt: null, timestamp, or int epoch ms (required; null until 'Approved & Picked Up' or 'Picked Up')
     //   - paymentMethod: string (required, immutable, 1..60 chars)
+    //   - paymentDetails: string or null (optional, <= 120 chars)
     //   - transactionId: string (required, immutable, 1..64 chars)
+    //   - razorpayPaymentId: string or null (optional, immutable, 1..128 chars)
     //   - total: number (required, immutable, > 0 and <= 100000)
+    //   - totalAmount: number (optional, immutable, > 0 and <= 100000)
+    //   - refundId: string or null (optional, 1..128 chars)
+    //   - refundStatus: string or null (optional, in ['none', 'pending', 'refunded', 'processed', 'failed'])
+    //   - cancelReason: string or null (optional, <= 500 chars)
+    //   - refundedAt: null, timestamp, or int epoch ms (optional)
+    //   - refundAmount: number or null (optional, >= 0 and <= 100000)
     //   - items: list<map> (required, immutable, 1..50 items; each item has name, qty, price)
     //
     // Collection: user_sessions
@@ -67,6 +84,29 @@ service cloud.firestore {
     //   - sessionId: string (required, 8..128 chars)
     //   - deviceLabel: string (optional, <= 120 chars)
     //   - updatedAt: timestamp (required, recent timestamp on write)
+    //
+    // Collection: kitchenSettings
+    // Document ID: {settingId} (e.g., "live")
+    // Fields:
+    //   - approxWaitMinutes: int (required, 1..120)
+    //   - updatedAt: timestamp or int epoch ms (optional)
+    //   - updatedBy: string (optional, 1..128 chars)
+    //
+    // Collection: wallet_transactions
+    // Document ID: {txnId}
+    // Fields:
+    //   - id: string (required, 1..128 chars)
+    //   - uid: string (required, 1..128 chars)
+    //   - referenceId: string (required, 1..128 chars)
+    //   - type: string (required, in ['CREDIT', 'DEBIT', 'REFUND', 'credit', 'debit', 'refund'])
+    //   - amount: number (required, > 0 and <= 100000)
+    //   - paymentMethod: string (required, 1..80 chars)
+    //   - status: string (required, 1..40 chars)
+    //   - description: string (required, 1..240 chars)
+    //   - timestampMs: int (required, > 0)
+    //   - createdAt: timestamp or int epoch ms (optional)
+    //   - orderId: string or null (optional, 1..64 chars)
+    //   - razorpayOrderId: string or null (optional, 1..128 chars)
     //
     // ===============================================================
 
@@ -204,7 +244,8 @@ service cloud.firestore {
     function isValidUser(data, userId) {
       let allowedFields = [
         'uid', 'campusId', 'name', 'role', 'email',
-        'balance', 'createdAt', 'updatedAt'
+        'balance', 'walletBalance', 'walletHistory',
+        'createdAt', 'updatedAt'
       ];
       let requiredFields = ['campusId', 'name', 'role', 'email', 'balance'];
       return hasOnlyAllowedFields(allowedFields) &&
@@ -216,6 +257,8 @@ service cloud.firestore {
         data.role in ['Student', 'Faculty'] &&
         isValidEmail(data.email) &&
         isNumber(data.balance) && data.balance >= 0 && data.balance <= 50000 &&
+        (!('walletBalance' in data) || (isNumber(data.walletBalance) && data.walletBalance >= 0 && data.walletBalance <= 50000)) &&
+        (!('walletHistory' in data) || (data.walletHistory is list && data.walletHistory.size() <= 100)) &&
         (!('createdAt' in data) || data.createdAt is timestamp) &&
         (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
@@ -233,27 +276,49 @@ service cloud.firestore {
 
     function isValidOrder(data) {
       let allowedFields = [
+        'id', 'uid', 'userId', 'campusId', 'studentName',
+        'createdAt', 'arrivalTimeMs', 'waitMinutes', 'approxPrepMinutes',
+        'estimatedReadyAt', 'prepTimeUpdatedAt', 'readyAt',
+        'slotLabel', 'counter', 'status', 'approvedAt',
+        'paymentMethod', 'paymentDetails', 'transactionId', 'razorpayPaymentId',
+        'total', 'totalAmount',
+        'refundId', 'refundStatus', 'cancelReason', 'refundedAt', 'refundAmount',
+        'items'
+      ];
+      let requiredFields = [
         'id', 'uid', 'campusId', 'createdAt', 'arrivalTimeMs',
         'waitMinutes', 'slotLabel', 'counter', 'status', 'approvedAt',
         'paymentMethod', 'transactionId', 'total', 'items'
       ];
       return hasOnlyAllowedFields(allowedFields) &&
-        hasRequiredFields(allowedFields) &&
+        hasRequiredFields(requiredFields) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 32 &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        (!('userId' in data) || (data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 && data.userId == data.uid)) &&
         data.campusId is string && data.campusId.size() >= 2 && data.campusId.size() <= 32 &&
         data.campusId.matches("^[A-Za-z0-9-]+$") &&
+        (!('studentName' in data) || data.studentName == null || (data.studentName is string && data.studentName.size() <= 100)) &&
         (data.createdAt is timestamp || (data.createdAt is int && data.createdAt > 0)) &&
         data.arrivalTimeMs is int && data.arrivalTimeMs > 0 &&
         data.waitMinutes is int && data.waitMinutes >= 0 && data.waitMinutes <= 180 &&
+        (!('approxPrepMinutes' in data) || (data.approxPrepMinutes is int && data.approxPrepMinutes >= 0 && data.approxPrepMinutes <= 180)) &&
+        (!('estimatedReadyAt' in data) || data.estimatedReadyAt == null || data.estimatedReadyAt is timestamp || (data.estimatedReadyAt is int && data.estimatedReadyAt > 0)) &&
+        (!('prepTimeUpdatedAt' in data) || data.prepTimeUpdatedAt == null || data.prepTimeUpdatedAt is timestamp || (data.prepTimeUpdatedAt is int && data.prepTimeUpdatedAt > 0)) &&
+        (!('readyAt' in data) || data.readyAt == null || data.readyAt is timestamp || (data.readyAt is int && data.readyAt > 0)) &&
         data.slotLabel is string && data.slotLabel.size() >= 1 && data.slotLabel.size() <= 80 &&
         data.counter is string && data.counter.size() >= 1 && data.counter.size() <= 80 &&
-        data.status in ['Paid', 'Preparing', 'Being Prepared', 'Scheduled', 'Ready for Pickup', 'Order Ready', 'Approved & Picked Up', 'Picked Up'] &&
+        data.status in [
+          'Order Confirmed', 'Pending Acceptance', 'Paid',
+          'Preparing', 'Being Prepared', 'Scheduled',
+          'Ready for Pickup', 'Order Ready',
+          'Approved & Picked Up', 'Picked Up',
+          'Rejected', 'Cancelled'
+        ] &&
         (
           (
             data.status in ['Approved & Picked Up', 'Picked Up'] &&
             data.approvedAt != null &&
-            (data.approvedAt is timestamp || (data.approvedAt is int && data.approvedAt > 0))
+            isValidTimestampOrEpochMs(data.approvedAt)
           ) ||
           (
             !(data.status in ['Approved & Picked Up', 'Picked Up']) &&
@@ -261,8 +326,16 @@ service cloud.firestore {
           )
         ) &&
         data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 60 &&
+        (!('paymentDetails' in data) || data.paymentDetails == null || (data.paymentDetails is string && data.paymentDetails.size() <= 120)) &&
         data.transactionId is string && data.transactionId.size() >= 1 && data.transactionId.size() <= 64 &&
+        (!('razorpayPaymentId' in data) || data.razorpayPaymentId == null || (data.razorpayPaymentId is string && data.razorpayPaymentId.size() >= 1 && data.razorpayPaymentId.size() <= 128)) &&
         isNumber(data.total) && data.total > 0 && data.total <= 100000 &&
+        (!('totalAmount' in data) || (isNumber(data.totalAmount) && data.totalAmount > 0 && data.totalAmount <= 100000)) &&
+        (!('refundId' in data) || data.refundId == null || (data.refundId is string && data.refundId.size() >= 1 && data.refundId.size() <= 128)) &&
+        (!('refundStatus' in data) || data.refundStatus == null || data.refundStatus in ['none', 'pending', 'refunded', 'processed', 'failed']) &&
+        (!('cancelReason' in data) || data.cancelReason == null || (data.cancelReason is string && data.cancelReason.size() <= 500)) &&
+        (!('refundedAt' in data) || data.refundedAt == null || data.refundedAt is timestamp || (data.refundedAt is int && data.refundedAt > 0)) &&
+        (!('refundAmount' in data) || data.refundAmount == null || (isNumber(data.refundAmount) && data.refundAmount >= 0 && data.refundAmount <= 100000)) &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 50 &&
         isValidOrderItem(data.items[0]);
     }
@@ -271,17 +344,24 @@ service cloud.firestore {
       let prev = resource.data.status;
       let next = request.resource.data.status;
       return (
-        (prev in ['Paid', 'Scheduled'] && next in ['Preparing', 'Being Prepared', 'Ready for Pickup', 'Order Ready', 'Approved & Picked Up', 'Picked Up']) ||
-        (prev in ['Preparing', 'Being Prepared'] && next in ['Ready for Pickup', 'Order Ready', 'Approved & Picked Up', 'Picked Up']) ||
-        (prev in ['Ready for Pickup', 'Order Ready'] && next in ['Approved & Picked Up', 'Picked Up'])
+        (prev in ['Order Confirmed', 'Pending Acceptance', 'Paid', 'Scheduled'] && next in ['Being Prepared', 'Preparing', 'Order Ready', 'Ready for Pickup', 'Picked Up', 'Approved & Picked Up', 'Rejected', 'Cancelled']) ||
+        (prev in ['Preparing', 'Being Prepared'] && next in ['Being Prepared', 'Preparing', 'Order Ready', 'Ready for Pickup', 'Picked Up', 'Approved & Picked Up', 'Cancelled']) ||
+        (prev in ['Ready for Pickup', 'Order Ready'] && next in ['Picked Up', 'Approved & Picked Up', 'Cancelled'])
       ) && (
         !(next in ['Approved & Picked Up', 'Picked Up']) ||
         isValidTimestampOrEpochMs(request.resource.data.approvedAt)
+      ) && (
+        !(next in ['Rejected', 'Cancelled']) ||
+        request.resource.data.refundStatus == 'refunded'
       );
     }
 
     function isValidUserQrPickupTransition() {
-      return resource.data.status in ['Paid', 'Preparing', 'Scheduled', 'Ready for Pickup'] &&
+      return resource.data.status in [
+          'Order Confirmed', 'Pending Acceptance', 'Paid',
+          'Preparing', 'Being Prepared', 'Scheduled',
+          'Ready for Pickup', 'Order Ready'
+        ] &&
         request.resource.data.status == 'Approved & Picked Up' &&
         isValidTimestampOrEpochMs(request.resource.data.approvedAt);
     }
@@ -295,6 +375,43 @@ service cloud.firestore {
         data.sessionId is string && data.sessionId.size() >= 8 && data.sessionId.size() <= 128 &&
         (!('deviceLabel' in data) || (data.deviceLabel is string && data.deviceLabel.size() <= 120)) &&
         isRecent(data.updatedAt);
+    }
+
+    function isValidKitchenSettings(data) {
+      let allowedFields = ['approxWaitMinutes', 'updatedAt', 'updatedBy'];
+      let requiredFields = ['approxWaitMinutes'];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(requiredFields) &&
+        data.approxWaitMinutes is int &&
+        data.approxWaitMinutes >= 1 &&
+        data.approxWaitMinutes <= 120 &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is int && data.updatedAt > 0)) &&
+        (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128));
+    }
+
+    function isValidWalletTransaction(data) {
+      let allowedFields = [
+        'id', 'uid', 'referenceId', 'type', 'amount', 'paymentMethod',
+        'status', 'description', 'timestampMs', 'createdAt', 'orderId', 'razorpayOrderId'
+      ];
+      let requiredFields = [
+        'id', 'uid', 'referenceId', 'type', 'amount', 'paymentMethod',
+        'status', 'description', 'timestampMs'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(requiredFields) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.referenceId is string && data.referenceId.size() >= 1 && data.referenceId.size() <= 128 &&
+        data.type in ['CREDIT', 'DEBIT', 'REFUND', 'credit', 'debit', 'refund'] &&
+        isNumber(data.amount) && data.amount > 0 && data.amount <= 100000 &&
+        data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 80 &&
+        data.status is string && data.status.size() >= 1 && data.status.size() <= 40 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 240 &&
+        data.timestampMs is int && data.timestampMs > 0 &&
+        (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is int && data.createdAt > 0)) &&
+        (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 64)) &&
+        (!('razorpayOrderId' in data) || data.razorpayOrderId == null || (data.razorpayOrderId is string && data.razorpayOrderId.size() >= 1 && data.razorpayOrderId.size() <= 128));
     }
 
     // ===============================================================
@@ -313,6 +430,7 @@ service cloud.firestore {
     // Isolated per owner with staff/admin read access for order lookup (no blanket reads, prevents student-to-student PII exposure).
     // Regular clients can only hold 'Student' or 'Faculty' roles and cannot
     // arbitrarily inflate their wallet balance on create or update.
+    // Staff/admin can update wallet balance and refund ledger entries when issuing order refunds.
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdminOrStaff();
       allow create: if isValidUser(request.resource.data, userId) &&
@@ -322,6 +440,8 @@ service cloud.firestore {
             uidUnchanged() &&
             hasValidCampusAuthEmail(request.resource.data.email) &&
             (request.resource.data.balance == 0 || request.resource.data.balance == 500) &&
+            (!('walletBalance' in request.resource.data) || request.resource.data.walletBalance == 0 || request.resource.data.walletBalance == request.resource.data.balance) &&
+            (!('walletHistory' in request.resource.data) || request.resource.data.walletHistory.size() == 0) &&
             (!('createdAt' in request.resource.data) || isRecent(request.resource.data.createdAt)) &&
             (!('updatedAt' in request.resource.data) || isRecent(request.resource.data.updatedAt))
           ) ||
@@ -332,10 +452,16 @@ service cloud.firestore {
         (
           (
             isOwner(userId) &&
-            areImmutableFieldsUnchanged(['uid', 'campusId', 'role', 'createdAt']) &&
+            areImmutableFieldsUnchanged(['uid', 'campusId', 'role', 'createdAt', 'walletHistory']) &&
             hasValidCampusAuthEmail(request.resource.data.email) &&
             request.resource.data.balance <= resource.data.balance &&
+            (!('walletBalance' in request.resource.data) || ('walletBalance' in resource.data && request.resource.data.walletBalance <= resource.data.walletBalance)) &&
             (!('updatedAt' in request.resource.data) || isRecent(request.resource.data.updatedAt))
+          ) ||
+          (
+            isAdminOrStaff() &&
+            areImmutableFieldsUnchanged(['uid', 'campusId', 'name', 'role', 'email', 'createdAt']) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['balance', 'walletBalance', 'walletHistory', 'updatedAt'])
           ) ||
           isAdmin()
         );
@@ -345,28 +471,52 @@ service cloud.firestore {
     // Prepaid canteen orders:
     // Signed-in users can read & create their own orders and complete QR pickup
     // confirmation (transitioning status to 'Approved & Picked Up' once).
-    // Staff/admin can read all orders and advance preparation/pickup statuses.
+    // Staff/admin can read all orders, advance preparation/pickup statuses,
+    // adjust live prep times, and issue verified cancellations/rejections with refunds.
     match /orders/{orderId} {
       allow read: if isDocOwner() || isAdminOrStaff();
       allow create: if isAuthenticated() &&
         isValidOrder(request.resource.data) &&
         request.resource.data.uid == request.auth.uid &&
-        request.resource.data.status in ['Paid', 'Preparing', 'Scheduled'] &&
+        request.resource.data.status in ['Order Confirmed', 'Pending Acceptance', 'Paid', 'Preparing', 'Scheduled'] &&
         request.resource.data.approvedAt == null &&
+        (!('refundStatus' in request.resource.data) || request.resource.data.refundStatus == null || request.resource.data.refundStatus == 'none') &&
+        (!('refundId' in request.resource.data) || request.resource.data.refundId == null) &&
+        (!('refundedAt' in request.resource.data) || request.resource.data.refundedAt == null) &&
+        (!('refundAmount' in request.resource.data) || request.resource.data.refundAmount == null) &&
         isValidTimestampOrEpochMs(request.resource.data.createdAt) &&
         request.resource.data.arrivalTimeMs >= request.time.toMillis() - 60000 &&
         request.resource.data.arrivalTimeMs <= request.time.toMillis() + 86400000;
       allow update: if isValidOrder(request.resource.data) &&
-        areImmutableFieldsUnchanged([
-          'id', 'uid', 'campusId', 'createdAt', 'arrivalTimeMs',
-          'waitMinutes', 'slotLabel', 'counter', 'paymentMethod',
-          'transactionId', 'total', 'items'
-        ]) &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'approvedAt']) &&
-        !(resource.data.status in ['Approved & Picked Up', 'Picked Up']) &&
+        !(resource.data.status in ['Approved & Picked Up', 'Picked Up', 'Rejected', 'Cancelled']) &&
         (
-          (isAdminOrStaff() && isValidStaffOrderTransition()) ||
-          (isDocOwner() && isValidUserQrPickupTransition())
+          (
+            isAdminOrStaff() &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'approvedAt', 'approxPrepMinutes', 'estimatedReadyAt',
+              'prepTimeUpdatedAt', 'waitMinutes', 'arrivalTimeMs', 'readyAt',
+              'refundId', 'refundStatus', 'cancelReason', 'refundedAt', 'refundAmount'
+            ]) &&
+            areImmutableFieldsUnchanged([
+              'id', 'uid', 'userId', 'campusId', 'createdAt', 'slotLabel',
+              'counter', 'paymentMethod', 'transactionId', 'razorpayPaymentId',
+              'total', 'totalAmount', 'items'
+            ]) &&
+            isValidStaffOrderTransition()
+          ) ||
+          (
+            isDocOwner() &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'approvedAt']) &&
+            areImmutableFieldsUnchanged([
+              'id', 'uid', 'userId', 'campusId', 'createdAt', 'arrivalTimeMs',
+              'waitMinutes', 'approxPrepMinutes', 'estimatedReadyAt',
+              'prepTimeUpdatedAt', 'readyAt', 'slotLabel', 'counter',
+              'paymentMethod', 'paymentDetails', 'transactionId', 'razorpayPaymentId',
+              'total', 'totalAmount', 'refundId', 'refundStatus', 'cancelReason',
+              'refundedAt', 'refundAmount', 'items'
+            ]) &&
+            isValidUserQrPickupTransition()
+          )
         );
       allow delete: if false;
     }
@@ -378,6 +528,24 @@ service cloud.firestore {
       allow read: if isOwner(userId);
       allow create, update: if isOwner(userId) && isValidUserSession(request.resource.data, userId);
       allow delete: if isOwner(userId);
+    }
+
+    // Live kitchen wait-time settings:
+    // Explicitly public read-only setting (contains no PII) so campus diners see live prep wait estimates;
+    // writes restricted to admin/staff custom claims.
+    match /kitchenSettings/{settingId} {
+      allow read: if true;
+      allow create, update: if isAdminOrStaff() && isValidKitchenSettings(request.resource.data);
+      allow delete: if false;
+    }
+
+    // Campus wallet transaction & refund ledger:
+    // Users can only read their own transactions; staff/admin can read all and create
+    // immutable ledger entries (e.g., for wallet refunds).
+    match /wallet_transactions/{txnId} {
+      allow read: if isAuthenticated() && (resource.data.uid == request.auth.uid || isAdminOrStaff());
+      allow create: if isAdminOrStaff() && isValidWalletTransaction(request.resource.data);
+      allow update, delete: if false;
     }
 
     // Default deny for all other paths and subcollections
