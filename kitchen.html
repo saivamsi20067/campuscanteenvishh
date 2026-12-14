@@ -10,7 +10,7 @@
     href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,500;9..40,600;9..40,700&family=Inter:wght@400;500;600;700&family=PT+Sans:wght@400;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=2.0.19" />
+  <link rel="stylesheet" href="./styles.css?v=2.0.20" />
 </head>
 <body class="kitchen-page">
   <!-- Warm Cream-to-Sunset-Apricot Glassmorphism Background -->
@@ -47,11 +47,17 @@
             <strong id="kitchen-live-wait-val">~10m</strong>
             <button type="button" id="kitchen-wait-inc-btn" class="kitchen-mini-step" aria-label="Increase live kitchen wait">+2m</button>
           </div>
+          <button type="button" id="kitchen-audio-unlock-pill" class="kitchen-audio-pill hidden" title="Click to unlock Web Audio alerts">
+            Tap anywhere to enable kitchen audio
+          </button>
           <button type="button" id="kitchen-sound-btn" class="btn btn-secondary btn-sm" aria-pressed="true">
             Sound: ON
           </button>
           <button type="button" id="kitchen-test-alert-btn" class="btn btn-ghost btn-sm hidden">
             Test Loud Alert
+          </button>
+          <button type="button" id="kitchen-always-on-cam-btn" class="btn btn-secondary btn-sm hidden" aria-pressed="false">
+            Always-On Camera: OFF
           </button>
           <button type="button" id="kitchen-open-scanner-btn" class="btn kitchen-espresso-btn btn-sm hidden">
             Scan Pickup QR
@@ -64,6 +70,7 @@
       </div>
     </header>
 
+    <section id="kitchen-docked-scanner-wrap" class="kitchen-docked-scanner-wrap hidden" aria-label="Always-On Counter QR Scanner"></section>
     <main id="kitchen-main" class="main-content kitchen-main-content"></main>
 
     <footer class="site-footer">
@@ -99,6 +106,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-  <script type="module" src="./kitchen.js?v=2.0.19"></script>
+  <script type="module" src="./kitchen.js?v=2.0.20"></script>
 </body>
 </html>

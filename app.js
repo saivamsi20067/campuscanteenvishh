@@ -59,6 +59,7 @@ const ICONS = {
   eyeOff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
   lock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
   check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
+  closeX: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
   vegLogo: `<svg class="diet-mark-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="3.5" fill="#ffffff" stroke="#15803d" stroke-width="2.2"/><circle cx="12" cy="12" r="5" fill="#15803d"/></svg>`,
   nonVegLogo: `<svg class="diet-mark-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="3.5" fill="#ffffff" stroke="#dc2626" stroke-width="2.2"/><polygon points="12,6.5 17.5,16.5 6.5,16.5" fill="#dc2626"/></svg>`
 };
@@ -1960,10 +1961,10 @@ function renderOrdersView() {
             {
               title: 'Order Confirmed',
               time: formatClock(createdMs),
-              state: 'done'
+              state: isCancelled ? 'cancelled-origin' : 'done'
             },
             {
-              title: isCancelled ? statusLabel : 'Being Prepared',
+              title: isCancelled ? `✕ ${statusLabel}` : 'Being Prepared',
               time: isCancelled
                 ? formatClock(order.refundedAt || now)
                 : stage === 'preparing'
@@ -1977,26 +1978,26 @@ function renderOrdersView() {
               state: isCancelled ? 'pending' : isCompleted ? 'done' : isReady ? 'active' : 'pending'
             },
             {
-              title: 'Picked Up',
-              time: isCancelled ? 'Refunded' : isCompleted ? formatClock(completedAtMs) : 'At stall',
+              title: isCancelled ? 'Refunded' : 'Picked Up',
+              time: isCancelled ? (isRefunded ? `✓ ${formatMoney(refundAmt)}` : 'Initiated') : isCompleted ? formatClock(completedAtMs) : 'At stall',
               state: isCancelled ? 'pending' : isCompleted ? 'done' : 'pending'
             }
           ];
 
           return `
-                  <article class="order-card ${newlyConfirmedOrderId === order.id ? 'is-just-confirmed' : ''}">
+                  <article class="order-card ${isCancelled ? 'is-cancelled-card' : ''} ${newlyConfirmedOrderId === order.id ? 'is-just-confirmed' : ''}">
                     <div class="order-card-head">
                       <div>
                         <div class="order-code">Token #${order.id}</div>
                         <div style="font-size: 12px; color: var(--ink-muted);">${order.slotLabel || 'Pickup ASAP'} · ${order.counter}</div>
                       </div>
-                      <span class="status-pill ${statusClass}">${statusLabel}</span>
+                      <span class="status-pill ${statusClass}">${isCancelled ? `✕ ${statusLabel}` : statusLabel}</span>
                     </div>
 
                     <div class="order-timing-grid">
                       <div>
                         <span>Order Status</span>
-                        <strong>${isCancelled ? statusLabel : isCompleted ? 'Completed' : isReady ? 'Ready for Pickup' : isBeingPrepared ? 'Being Prepared' : 'Order Confirmed'}</strong>
+                        <strong>${isCancelled ? `✕ ${statusLabel}` : isCompleted ? 'Completed' : isReady ? 'Ready for Pickup' : isBeingPrepared ? 'Being Prepared' : 'Order Confirmed'}</strong>
                       </div>
                       <div>
                         <span>Pickup Counter</span>
@@ -2013,7 +2014,7 @@ function renderOrdersView() {
               .map(
                 (step) => `
                           <div class="timeline-step is-${step.state}">
-                            <div class="timeline-dot" aria-hidden="true">${step.state === 'done' ? ICONS.check : ''}</div>
+                            <div class="timeline-dot" aria-hidden="true">${step.state === 'done' ? ICONS.check : step.state === 'cancelled' ? ICONS.closeX : ''}</div>
                             <div class="timeline-copy">
                               <div class="timeline-title">${step.title}</div>
                               <div class="timeline-time">${step.time}</div>
@@ -2042,8 +2043,8 @@ function renderOrdersView() {
                               <p>${order.cancelReason || 'Order could not be fulfilled at this time.'}</p>
                             </div>
                             ${isRefunded
-                  ? `<span class="order-refund-badge">Refund Processed (${formatMoney(refundAmt)} · ${order.refundId && !isWalletRefund ? `Ref: ${order.refundId}` : 'Wallet Credited'})</span>`
-                  : `<span class="order-refund-badge">Refund Initiated (${formatMoney(refundAmt)})</span>`
+                  ? `<span class="order-refund-badge">✓ ${formatMoney(refundAmt)} Refunded · ${order.refundId && !isWalletRefund ? `Ref: ${order.refundId}` : 'Wallet Credited'}</span>`
+                  : `<span class="order-refund-badge">✓ ${formatMoney(refundAmt)} Refund Initiated</span>`
                 }
                           </div>
                         `

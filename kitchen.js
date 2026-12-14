@@ -69,7 +69,17 @@ let qrScannerInstance = null;
 let qrScanFeedback = null; // { type: 'success' | 'error', title, message }
 let isProcessingScan = false;
 
+// Always-On Docked QR Camera State
+let alwaysOnCameraEnabled = false;
+let dockedQrInstance = null;
+let dockedScanFeedback = null;
+let dockedIsProcessing = false;
+const lastScanTimestampByToken = new Map();
+const SCAN_COOLDOWN_MS = 3000;
+
 let audioCtx = null;
+let masterCompressor = null;
+let masterAudioGain = null;
 
 function getStartOfTodayMs() {
   const now = new Date();
@@ -83,7 +93,7 @@ function getKitchenCutoffMs() {
 }
 
 function formatMoney(amount) {
-  return `₹${Math.round(Number(amount) || 0).toLocaleString('en-IN')}`;
+  return `₹${Number(amount || 0).toLocaleString('en-IN')}`;
 }
 
 function formatClock(ms) {
@@ -157,21 +167,52 @@ function showToast(message) {
 // ==========================================
 // Loud Web Audio Engine (Safari & Chrome)
 // ==========================================
-function unlockAudioContext() {
+function ensureAudioGraph() {
+  const AudioCtor = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtor) return null;
+  if (!audioCtx) {
+    audioCtx = new AudioCtor();
+    audioCtx.onstatechange = () => {
+      updateHeaderControls();
+    };
+  }
+  if (!masterCompressor || masterCompressor.context !== audioCtx) {
+    masterCompressor = audioCtx.createDynamicsCompressor();
+    masterCompressor.threshold.setValueAtTime(-18, audioCtx.currentTime);
+    masterCompressor.knee.setValueAtTime(18, audioCtx.currentTime);
+    masterCompressor.ratio.setValueAtTime(8, audioCtx.currentTime);
+    masterCompressor.attack.setValueAtTime(0.003, audioCtx.currentTime);
+    masterCompressor.release.setValueAtTime(0.15, audioCtx.currentTime);
+
+    masterAudioGain = audioCtx.createGain();
+    masterAudioGain.gain.setValueAtTime(0.85, audioCtx.currentTime);
+
+    masterCompressor.connect(masterAudioGain);
+    masterAudioGain.connect(audioCtx.destination);
+  }
+  return audioCtx;
+}
+
+function getAudioOutputNode() {
+  const ctx = ensureAudioGraph();
+  return masterCompressor || (ctx ? ctx.destination : null);
+}
+
+async function unlockAudioContext() {
   try {
-    const AudioCtor = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtor) return;
-    if (!audioCtx) audioCtx = new AudioCtor();
-    if (audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
+    const ctx = ensureAudioGraph();
+    if (!ctx) return;
+    if (ctx.state !== 'running') {
+      await ctx.resume().catch(() => {});
     }
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    gain.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
     osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.start(audioCtx.currentTime);
-    osc.stop(audioCtx.currentTime + 0.03);
+    gain.connect(ctx.destination);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.02);
+    updateHeaderControls();
   } catch {
     // Ignore browser audio errors
   }
@@ -180,30 +221,32 @@ function unlockAudioContext() {
 function playLoudKitchenBell() {
   if (!soundEnabled) return;
   try {
-    const AudioCtor = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtor) return;
-    if (!audioCtx) audioCtx = new AudioCtor();
-    if (audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
+    const ctx = ensureAudioGraph();
+    const output = getAudioOutputNode();
+    if (!ctx || !output) return;
+    if (ctx.state !== 'running') {
+      ctx.resume().then(() => updateHeaderControls()).catch(() => {});
     }
 
-    const base = audioCtx.currentTime;
-    const bursts = [0, 0.24, 0.56];
-    const freqs = [987.77, 1318.51, 1567.98];
+    const base = ctx.currentTime;
+    // 3-note ascending kitchen bell (880Hz -> 1175Hz -> 1568Hz) routed through DynamicsCompressorNode (0.85 master gain)
+    const notes = [880, 1175, 1568];
+    const stepOffsets = [0, 0.19, 0.38];
 
-    bursts.forEach((offset, idx) => {
-      freqs.forEach((freq, fIdx) => {
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.type = fIdx === 0 ? 'triangle' : 'sine';
-        osc.frequency.setValueAtTime(freq * (idx === 2 ? 1.12 : 1), base + offset);
-        gain.gain.setValueAtTime(0.001, base + offset);
-        gain.gain.exponentialRampToValueAtTime(0.28 / (fIdx + 1), base + offset + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.001, base + offset + 0.36);
+    notes.forEach((freq, idx) => {
+      const startAt = base + stepOffsets[idx];
+      [1, 2].forEach((harmonic, hIdx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = hIdx === 0 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq * harmonic, startAt);
+        gain.gain.setValueAtTime(0.001, startAt);
+        gain.gain.exponentialRampToValueAtTime(hIdx === 0 ? 0.72 : 0.34, startAt + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, startAt + 0.42);
         osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        osc.start(base + offset);
-        osc.stop(base + offset + 0.38);
+        gain.connect(output);
+        osc.start(startAt);
+        osc.stop(startAt + 0.44);
       });
     });
   } catch {
@@ -221,7 +264,7 @@ function startRepeatingLoudAlert() {
       return;
     }
     playLoudKitchenBell();
-  }, 2100);
+  }, 2500);
 }
 
 function stopRepeatingLoudAlert() {
@@ -234,23 +277,23 @@ function stopRepeatingLoudAlert() {
 function playQrSuccessChime() {
   if (!soundEnabled) return;
   try {
-    const AudioCtor = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtor) return;
-    if (!audioCtx) audioCtx = new AudioCtor();
-    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-    const now = audioCtx.currentTime;
-    [587.33, 880, 1174.66].forEach((freq, i) => {
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
+    const ctx = ensureAudioGraph();
+    const output = getAudioOutputNode();
+    if (!ctx || !output) return;
+    if (ctx.state !== 'running') ctx.resume().catch(() => {});
+    const now = ctx.currentTime;
+    [880, 1175, 1568].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + i * 0.1);
-      gain.gain.setValueAtTime(0.001, now + i * 0.1);
-      gain.gain.exponentialRampToValueAtTime(0.28, now + i * 0.1 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.1 + 0.3);
+      osc.frequency.setValueAtTime(freq, now + i * 0.08);
+      gain.gain.setValueAtTime(0.001, now + i * 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.55, now + i * 0.08 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.08 + 0.24);
       osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start(now + i * 0.1);
-      osc.stop(now + i * 0.1 + 0.32);
+      gain.connect(output);
+      osc.start(now + i * 0.08);
+      osc.stop(now + i * 0.08 + 0.26);
     });
   } catch { }
 }
@@ -258,26 +301,46 @@ function playQrSuccessChime() {
 function playQrBlockedBuzz() {
   if (!soundEnabled) return;
   try {
-    const AudioCtor = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtor) return;
-    if (!audioCtx) audioCtx = new AudioCtor();
-    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-    const now = audioCtx.currentTime;
+    const ctx = ensureAudioGraph();
+    const output = getAudioOutputNode();
+    if (!ctx || !output) return;
+    if (ctx.state !== 'running') ctx.resume().catch(() => {});
+    const now = ctx.currentTime;
     [220, 175].forEach((freq, i) => {
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
       osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(freq, now + i * 0.2);
-      gain.gain.setValueAtTime(0.001, now + i * 0.2);
-      gain.gain.exponentialRampToValueAtTime(0.24, now + i * 0.2 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.2 + 0.22);
+      osc.frequency.setValueAtTime(freq, now + i * 0.18);
+      gain.gain.setValueAtTime(0.001, now + i * 0.18);
+      gain.gain.exponentialRampToValueAtTime(0.45, now + i * 0.18 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.18 + 0.2);
       osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start(now + i * 0.2);
-      osc.stop(now + i * 0.2 + 0.24);
+      gain.connect(output);
+      osc.start(now + i * 0.18);
+      osc.stop(now + i * 0.18 + 0.22);
     });
   } catch { }
 }
+
+// Unlock audio on any pointerdown or click anywhere on the page
+document.addEventListener(
+  'pointerdown',
+  () => {
+    if (!audioCtx || audioCtx.state !== 'running') {
+      unlockAudioContext();
+    }
+  },
+  { capture: true, passive: true }
+);
+document.addEventListener(
+  'click',
+  () => {
+    if (!audioCtx || audioCtx.state !== 'running') {
+      unlockAudioContext();
+    }
+  },
+  { capture: true, passive: true }
+);
 
 // ==========================================
 // Staff Authentication & Live Settings Sync
@@ -739,6 +802,67 @@ async function stopQrCamera() {
   }
 }
 
+async function processQrPickupLookup(orderId) {
+  if (!orderId) {
+    return {
+      type: 'error',
+      title: '✕ Invalid / Unrecognized QR',
+      message: 'This QR code does not contain a valid Canoe & Cuisine Order Token.'
+    };
+  }
+
+  const orderRef = doc(kitchenDb, 'orders', orderId);
+  const snap = await getDoc(orderRef);
+
+  if (!snap.exists()) {
+    return {
+      type: 'error',
+      title: `✕ Invalid Token #${orderId}`,
+      message: `Order #${orderId} was not found in Firestore.`
+    };
+  }
+
+  const order = { id: snap.id, ...snap.data() };
+  const stage = normalizeKitchenStage(order);
+
+  if (stage === 'ready') {
+    const nowMs = Date.now();
+    await updateDoc(orderRef, {
+      status: 'Picked Up',
+      approvedAt: nowMs
+    });
+    const { studentName, rollNumber } = getStudentDisplay(order);
+    return {
+      type: 'success',
+      title: `✓ Picked Up #${order.id}`,
+      message: `${studentName} (${rollNumber}) · ${formatMoney(getOrderTotal(order))} verified at ${formatClock(nowMs)}.`
+    };
+  }
+
+  if (stage === 'pickedup') {
+    const pickedTime = order.approvedAt ? formatClock(order.approvedAt) : 'earlier';
+    return {
+      type: 'error',
+      title: `✕ Already Claimed · #${order.id}`,
+      message: `Handover blocked! Collected at ${pickedTime}. Screenshots cannot be claimed twice.`
+    };
+  }
+
+  if (stage === 'cancelled') {
+    return {
+      type: 'error',
+      title: `✕ Order ${order.status} · #${order.id}`,
+      message: `Handover blocked! Cancelled & refunded (${order.cancelReason || 'Refunded'}).`
+    };
+  }
+
+  return {
+    type: 'error',
+    title: `✕ Not Ready Yet · #${order.id}`,
+    message: `Current status is "${order.status}". Mark it "Order Ready" before pickup handover.`
+  };
+}
+
 async function verifyAndCompleteQrPickup(rawDecodedText) {
   if (!kitchenDb || isProcessingScan) return;
   const orderId = parseScannedQrText(rawDecodedText);
@@ -746,7 +870,7 @@ async function verifyAndCompleteQrPickup(rawDecodedText) {
     playQrBlockedBuzz();
     qrScanFeedback = {
       type: 'error',
-      title: 'Unrecognized QR Code',
+      title: '✕ Invalid / Unrecognized QR',
       message: 'This QR code does not contain a valid Canoe & Cuisine Order Token.'
     };
     renderQrScannerModal();
@@ -757,66 +881,20 @@ async function verifyAndCompleteQrPickup(rawDecodedText) {
   renderQrScannerModal();
 
   try {
-    const orderRef = doc(kitchenDb, 'orders', orderId);
-    const snap = await getDoc(orderRef);
-
-    if (!snap.exists()) {
-      playQrBlockedBuzz();
-      qrScanFeedback = {
-        type: 'error',
-        title: 'Order Not Found',
-        message: `Order #${orderId} was not found in Firestore.`
-      };
-      return;
-    }
-
-    const order = { id: snap.id, ...snap.data() };
-    const stage = normalizeKitchenStage(order);
-
-    if (stage === 'ready') {
-      const nowMs = Date.now();
-      await updateDoc(orderRef, {
-        status: 'Picked Up',
-        approvedAt: nowMs
-      });
+    const result = await processQrPickupLookup(orderId);
+    qrScanFeedback = result;
+    if (result.type === 'success') {
       await stopQrCamera();
       playQrSuccessChime();
-      const { studentName, rollNumber } = getStudentDisplay(order);
-      qrScanFeedback = {
-        type: 'success',
-        title: `Handover Verified · #${order.id}`,
-        message: `${studentName} (${rollNumber}) · ${formatMoney(getOrderTotal(order))} marked Picked Up at ${formatClock(nowMs)}.`
-      };
-      showToast(`QR Verified: Order #${order.id} handed over!`);
-      return;
-    }
-
-    playQrBlockedBuzz();
-    if (stage === 'pickedup') {
-      const pickedTime = order.approvedAt ? formatClock(order.approvedAt) : 'earlier';
-      qrScanFeedback = {
-        type: 'error',
-        title: `Already Picked Up · #${order.id}`,
-        message: `Handover blocked! This order was already collected at ${pickedTime}. Screenshots cannot be claimed twice.`
-      };
-    } else if (stage === 'cancelled') {
-      qrScanFeedback = {
-        type: 'error',
-        title: `Order ${order.status} & Refunded`,
-        message: `Handover blocked! Order #${order.id} was ${order.status} (${order.cancelReason || 'Refunded'}).`
-      };
+      showToast(`QR Verified: Order #${orderId} handed over!`);
     } else {
-      qrScanFeedback = {
-        type: 'error',
-        title: `Order Not Ready Yet · #${order.id}`,
-        message: `Current status is "${order.status}". Mark it "Order Ready" before scanning pickup.`
-      };
+      playQrBlockedBuzz();
     }
   } catch (err) {
     playQrBlockedBuzz();
     qrScanFeedback = {
       type: 'error',
-      title: 'Verification Failed',
+      title: '✕ Verification Failed',
       message: err && err.message ? err.message : 'Unable to verify order in Firestore.'
     };
   } finally {
@@ -847,7 +925,177 @@ async function startQrCameraScanner() {
   }
 }
 
-function openQrScannerModal() {
+async function stopDockedQrCamera() {
+  if (dockedQrInstance) {
+    try {
+      if (dockedQrInstance.isScanning) {
+        await dockedQrInstance.stop();
+      }
+      await dockedQrInstance.clear();
+    } catch {
+      // Ignore cleanup warnings
+    }
+    dockedQrInstance = null;
+  }
+}
+
+function getDockedBannerHtml() {
+  if (!dockedScanFeedback) {
+    return `
+      <div class="kitchen-docked-banner is-idle">
+        <span class="kitchen-docked-badge-icon" style="background: #392E2A;">QR</span>
+        <div>
+          <strong>Ready for Continuous Student Pickup Scanning</strong>
+          <div style="font-size: 12.5px;">Hold any student Order Ready QR in front of the counter camera. Feed stays live with a 3-second per-token cooldown.</div>
+        </div>
+      </div>
+    `;
+  }
+  const isOk = dockedScanFeedback.type === 'success';
+  return `
+    <div class="kitchen-docked-banner ${isOk ? 'is-success' : 'is-error'}" role="status" aria-live="polite">
+      <span class="kitchen-docked-badge-icon">${isOk ? '✓' : '✕'}</span>
+      <div>
+        <strong style="font-size: 15px;">${escapeHtml(dockedScanFeedback.title)}</strong>
+        <div style="font-size: 13px;">${escapeHtml(dockedScanFeedback.message)}</div>
+      </div>
+    </div>
+  `;
+}
+
+function updateDockedScanBanner() {
+  const bannerSlot = document.getElementById('kitchen-docked-scan-banner');
+  if (bannerSlot) {
+    bannerSlot.innerHTML = getDockedBannerHtml();
+  }
+}
+
+async function handleDockedQrDecode(rawDecodedText) {
+  if (!kitchenDb || !alwaysOnCameraEnabled || !isUnlocked) return;
+  const orderId = parseScannedQrText(rawDecodedText);
+  const cooldownKey = orderId || String(rawDecodedText || '').trim();
+  if (!cooldownKey) return;
+
+  const now = Date.now();
+  const prevScanAt = lastScanTimestampByToken.get(cooldownKey) || 0;
+  if (now - prevScanAt < SCAN_COOLDOWN_MS) {
+    return;
+  }
+  if (dockedIsProcessing) return;
+
+  lastScanTimestampByToken.set(cooldownKey, now);
+  dockedIsProcessing = true;
+
+  try {
+    const result = await processQrPickupLookup(orderId);
+    dockedScanFeedback = result;
+    updateDockedScanBanner();
+    if (result.type === 'success') {
+      playQrSuccessChime();
+      showToast(result.title);
+    } else {
+      playQrBlockedBuzz();
+    }
+  } catch (err) {
+    playQrBlockedBuzz();
+    dockedScanFeedback = {
+      type: 'error',
+      title: '✕ Scan Error',
+      message: err && err.message ? err.message : 'Unable to verify order in Firestore.'
+    };
+    updateDockedScanBanner();
+  } finally {
+    dockedIsProcessing = false;
+  }
+}
+
+async function startDockedQrCamera() {
+  const readerEl = document.getElementById('kitchen-docked-qr-reader');
+  if (!readerEl || typeof window.Html5Qrcode !== 'function' || dockedQrInstance) return;
+
+  try {
+    dockedQrInstance = new window.Html5Qrcode('kitchen-docked-qr-reader');
+    await dockedQrInstance.start(
+      { facingMode: 'environment' },
+      { fps: 10, qrbox: { width: 210, height: 210 } },
+      (decodedText) => {
+        handleDockedQrDecode(decodedText);
+      },
+      () => { }
+    );
+  } catch (err) {
+    console.warn('Docked Always-On QR camera failed to start:', err);
+    dockedQrInstance = null;
+    dockedScanFeedback = {
+      type: 'error',
+      title: '✕ Camera Unavailable',
+      message: 'Allow webcam access or enter a Token ID below while camera permissions are granted.'
+    };
+    updateDockedScanBanner();
+  }
+}
+
+function syncDockedScannerMount() {
+  const wrap = document.getElementById('kitchen-docked-scanner-wrap');
+  if (!wrap) return;
+
+  const shouldShow = isUnlocked && alwaysOnCameraEnabled;
+  wrap.classList.toggle('hidden', !shouldShow);
+
+  if (!shouldShow) {
+    if (dockedQrInstance) {
+      stopDockedQrCamera();
+    }
+    if (wrap.innerHTML) {
+      wrap.innerHTML = '';
+    }
+    return;
+  }
+
+  // Only mount inner DOM once so active video stream is never destroyed on dashboard re-renders
+  if (!document.getElementById('kitchen-docked-qr-reader')) {
+    wrap.innerHTML = `
+      <div class="kitchen-docked-card">
+        <div class="kitchen-docked-head">
+          <div>
+            <p class="eyebrow" style="margin: 0;">CONTINUOUS COUNTER SCANNER</p>
+            <h2 style="font-size: 19px; margin: 2px 0 0;">Always-On QR Pickup Camera</h2>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="kitchen-live-pill"><span class="status-dot"></span>Camera Running · 3s Cooldown</span>
+            <button type="button" id="kitchen-docked-close-btn" class="btn btn-secondary btn-sm">Turn Off Camera</button>
+          </div>
+        </div>
+        <div class="kitchen-docked-grid">
+          <div id="kitchen-docked-qr-reader" class="kitchen-docked-reader"></div>
+          <div class="kitchen-docked-status-panel">
+            <div id="kitchen-docked-scan-banner">${getDockedBannerHtml()}</div>
+            <form id="kitchen-docked-manual-form" style="display: flex; gap: 8px;">
+              <input
+                id="kitchen-docked-token-input"
+                class="text-input"
+                type="text"
+                placeholder="Fallback: Type Token ID (e.g. CR-624)"
+              />
+              <button type="submit" class="btn kitchen-espresso-btn btn-sm">Verify</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    `;
+  } else {
+    updateDockedScanBanner();
+  }
+
+  if (!isQrScannerOpen && !dockedQrInstance) {
+    startDockedQrCamera();
+  }
+}
+
+async function openQrScannerModal() {
+  if (dockedQrInstance) {
+    await stopDockedQrCamera();
+  }
   isQrScannerOpen = true;
   qrScanFeedback = null;
   renderQrScannerModal();
@@ -862,6 +1110,10 @@ async function closeQrScannerModal() {
   if (backdrop) {
     backdrop.classList.remove('is-open');
     backdrop.setAttribute('aria-hidden', 'true');
+  }
+  if (isUnlocked && alwaysOnCameraEnabled) {
+    syncDockedScannerMount();
+    startDockedQrCamera();
   }
 }
 
@@ -927,8 +1179,10 @@ function renderNewOrderAlertModal() {
     <div class="kitchen-alert-header">
       <div>
         <span class="kitchen-ringing-pill">🔔 New Order Received!</span>
-        <h2 id="kitchen-new-order-title">Token #${escapeHtml(order.id)}</h2>
-        <p class="kitchen-student-meta" style="color: #fed7aa; margin: 2px 0 0;">
+        <div>
+          <span id="kitchen-new-order-title" class="kitchen-token-badge">#${escapeHtml(order.id)}</span>
+        </div>
+        <p class="kitchen-student-meta" style="color: #fed7aa; margin: 6px 0 0;">
           <strong>${escapeHtml(studentName)}</strong> · Roll No: <strong>${escapeHtml(rollNumber)}</strong>
         </p>
       </div>
@@ -944,8 +1198,8 @@ function renderNewOrderAlertModal() {
           .map(
             (item) => `
             <li>
-              <span><strong>${Number(item.qty) || 1}×</strong> ${escapeHtml(item.name)}</span>
-              <span>${formatMoney((Number(item.price) || 0) * (Number(item.qty) || 1))}</span>
+              <span class="kitchen-item-name"><strong>${Number(item.qty) || 1}×</strong> ${escapeHtml(item.name)}</span>
+              <span class="kitchen-item-line-total">${formatMoney((Number(item.price) || 0) * (Number(item.qty) || 1))}</span>
             </li>
           `
           )
@@ -1442,12 +1696,12 @@ function renderDashboard() {
                 <article class="order-card kitchen-order-card">
                   <div class="order-card-head">
                     <div>
-                      <div class="order-code">Token #${escapeHtml(order.id)}</div>
+                      <div class="kitchen-token-badge">#${escapeHtml(order.id)}</div>
                       <div class="kitchen-student-meta">
                         <strong>${escapeHtml(studentName)}</strong> · Roll No: <strong>${escapeHtml(rollNumber)}</strong>
                       </div>
                     </div>
-                    <span class="status-pill ${statusBadgeClass}" ${stage === 'cancelled' ? 'style="background: rgba(254, 226, 226, 0.9); color: #b91c1c;"' : ''}>${escapeHtml(statusBadgeText)}</span>
+                    <span class="status-pill ${statusBadgeClass}" ${stage === 'cancelled' ? 'style="background: #FEE2E2; color: #DC2626; border: 1px solid #DC2626; font-weight: 700;"' : ''}>${escapeHtml(statusBadgeText)}</span>
                   </div>
 
                   <div class="kitchen-order-submeta">
@@ -1463,8 +1717,8 @@ function renderDashboard() {
                       .map(
                         (item) => `
                         <li>
-                          <span><strong>${Number(item.qty) || 1}×</strong> ${escapeHtml(item.name)}</span>
-                          <span>${formatMoney((Number(item.price) || 0) * (Number(item.qty) || 1))}</span>
+                          <span class="kitchen-item-name"><strong>${Number(item.qty) || 1}×</strong> ${escapeHtml(item.name)}</span>
+                          <span class="kitchen-item-line-total">${formatMoney((Number(item.price) || 0) * (Number(item.qty) || 1))}</span>
                         </li>
                       `
                       )
@@ -1540,6 +1794,17 @@ function updateHeaderControls() {
   const testAlertBtn = document.getElementById('kitchen-test-alert-btn');
   if (testAlertBtn) testAlertBtn.classList.toggle('hidden', !isUnlocked);
 
+  const alwaysOnCamBtn = document.getElementById('kitchen-always-on-cam-btn');
+  if (alwaysOnCamBtn) {
+    alwaysOnCamBtn.classList.toggle('hidden', !isUnlocked);
+    alwaysOnCamBtn.classList.toggle('is-active', alwaysOnCameraEnabled);
+    alwaysOnCamBtn.classList.add('kitchen-cam-toggle-btn');
+    alwaysOnCamBtn.textContent = alwaysOnCameraEnabled
+      ? 'Always-On Camera: ON'
+      : 'Always-On Camera: OFF';
+    alwaysOnCamBtn.setAttribute('aria-pressed', alwaysOnCameraEnabled ? 'true' : 'false');
+  }
+
   const scannerBtn = document.getElementById('kitchen-open-scanner-btn');
   if (scannerBtn) scannerBtn.classList.toggle('hidden', !isUnlocked);
 
@@ -1548,6 +1813,12 @@ function updateHeaderControls() {
 
   const waitVal = document.getElementById('kitchen-live-wait-val');
   if (waitVal) waitVal.textContent = `~${liveKitchenWaitMinutes}m`;
+
+  const audioUnlockPill = document.getElementById('kitchen-audio-unlock-pill');
+  if (audioUnlockPill) {
+    const audioNotRunning = !audioCtx || audioCtx.state !== 'running';
+    audioUnlockPill.classList.toggle('hidden', !isUnlocked || !soundEnabled || !audioNotRunning);
+  }
 
   const soundBtn = document.getElementById('kitchen-sound-btn');
   if (soundBtn) {
@@ -1558,6 +1829,7 @@ function updateHeaderControls() {
 
 function render() {
   updateHeaderControls();
+  syncDockedScannerMount();
   const main = document.getElementById('kitchen-main');
   if (!main) return;
   main.innerHTML = isUnlocked ? renderDashboard() : renderLoginGate();
@@ -1690,9 +1962,44 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  if (e.target.id === 'kitchen-always-on-cam-btn') {
+    await unlockAudioContext();
+    alwaysOnCameraEnabled = !alwaysOnCameraEnabled;
+    if (!alwaysOnCameraEnabled) {
+      dockedScanFeedback = null;
+      await stopDockedQrCamera();
+    }
+    updateHeaderControls();
+    syncDockedScannerMount();
+    showToast(
+      alwaysOnCameraEnabled
+        ? 'Always-On QR Camera activated (3s per-token cooldown)'
+        : 'Always-On QR Camera turned off'
+    );
+    return;
+  }
+
+  if (e.target.id === 'kitchen-docked-close-btn') {
+    alwaysOnCameraEnabled = false;
+    dockedScanFeedback = null;
+    await stopDockedQrCamera();
+    updateHeaderControls();
+    syncDockedScannerMount();
+    showToast('Always-On QR Camera turned off');
+    return;
+  }
+
+  if (e.target.id === 'kitchen-audio-unlock-pill') {
+    await unlockAudioContext();
+    playLoudKitchenBell();
+    updateHeaderControls();
+    showToast('Kitchen audio alerts unlocked!');
+    return;
+  }
+
   if (e.target.id === 'kitchen-open-scanner-btn' || e.target.closest('[data-open-qr-scanner]')) {
-    unlockAudioContext();
-    openQrScannerModal();
+    await unlockAudioContext();
+    await openQrScannerModal();
     return;
   }
 
@@ -1712,7 +2019,7 @@ document.addEventListener('click', async (e) => {
   }
 
   if (e.target.id === 'kitchen-test-alert-btn') {
-    unlockAudioContext();
+    await unlockAudioContext();
     playLoudKitchenBell();
     showToast('Loud kitchen alert tone tested!');
     return;
@@ -1722,7 +2029,7 @@ document.addEventListener('click', async (e) => {
     soundEnabled = !soundEnabled;
     localStorage.setItem(SOUND_PREF_KEY, String(soundEnabled));
     if (soundEnabled) {
-      unlockAudioContext();
+      await unlockAudioContext();
       playLoudKitchenBell();
     } else {
       stopRepeatingLoudAlert();
@@ -1751,6 +2058,9 @@ document.addEventListener('click', async (e) => {
     activeAlertOrderId = null;
     alertQueue = [];
     refundModalState = null;
+    alwaysOnCameraEnabled = false;
+    dockedScanFeedback = null;
+    await stopDockedQrCamera();
     await closeQrScannerModal();
     if (unsubscribeOrders) {
       unsubscribeOrders();
@@ -1864,6 +2174,13 @@ document.addEventListener('submit', async (e) => {
     if (inputEl && inputEl.value.trim()) {
       await verifyAndCompleteQrPickup(inputEl.value.trim());
     }
+  } else if (e.target.id === 'kitchen-docked-manual-form') {
+    e.preventDefault();
+    const inputEl = document.getElementById('kitchen-docked-token-input');
+    if (inputEl && inputEl.value.trim()) {
+      await handleDockedQrDecode(inputEl.value.trim());
+      inputEl.value = '';
+    }
   }
 });
 
@@ -1886,6 +2203,8 @@ if (kitchenAuth) {
     }
     if (!user && isUnlocked) {
       stopRepeatingLoudAlert();
+      alwaysOnCameraEnabled = false;
+      stopDockedQrCamera();
       isUnlocked = false;
       orders = [];
       if (unsubscribeOrders) {

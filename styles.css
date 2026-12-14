@@ -1872,6 +1872,18 @@ h1, h2, h3, h4 {
   border: 1px solid rgba(167, 243, 208, 0.8);
 }
 
+.status-pill.cancelled {
+  background: #FEE2E2;
+  color: #DC2626;
+  border: 1px solid #DC2626;
+  font-weight: 700;
+}
+
+.order-card.is-cancelled-card {
+  background: #FEF2F2;
+  border: 1.5px solid #DC2626;
+}
+
 .order-timing-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1956,6 +1968,29 @@ h1, h2, h3, h4 {
 .timeline-step.is-done .timeline-dot {
   background: #10b981;
   border-color: #10b981;
+}
+
+.timeline-step.is-cancelled-origin:not(:last-child)::after {
+  background: #DC2626;
+}
+
+.timeline-step.is-cancelled-origin .timeline-dot {
+  background: #FEE2E2;
+  border-color: #DC2626;
+  color: #DC2626;
+}
+
+.timeline-step.is-cancelled .timeline-dot {
+  background: #DC2626;
+  border-color: #DC2626;
+  color: #ffffff;
+  box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.16);
+}
+
+.timeline-step.is-cancelled .timeline-title,
+.timeline-step.is-cancelled .timeline-time {
+  color: #DC2626;
+  font-weight: 700;
 }
 
 .timeline-step.is-active .timeline-dot {
@@ -3619,8 +3654,180 @@ h1, h2, h3, h4 {
 .kitchen-items-list li {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 5px 0;
+  border-bottom: 1px dashed rgba(27, 18, 14, 0.08);
+}
+
+.kitchen-items-list li:last-child {
+  border-bottom: none;
+}
+
+.kitchen-item-name {
+  font-size: 21px;
+  font-weight: 800;
+  color: #1B120E;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.kitchen-item-line-total {
+  font-size: 16px;
+  font-weight: 700;
+  color: #392E2A;
+  white-space: nowrap;
+}
+
+.kitchen-token-badge {
+  display: inline-flex;
   align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  background: #DF5512;
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  box-shadow: 0 6px 14px rgba(223, 85, 18, 0.28);
+}
+
+.kitchen-alert-header .kitchen-token-badge {
+  background: #392E2A;
+  border: 2px solid rgba(255, 255, 255, 0.55);
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.28);
+  margin-top: 6px;
+}
+
+.kitchen-audio-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  background: rgba(254, 243, 199, 0.96);
+  color: #92400e;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  animation: alertPulseBadge 1.5s ease-in-out infinite;
+}
+
+.kitchen-cam-toggle-btn.is-active {
+  background: #047857;
+  color: #ffffff;
+  border-color: #065f46;
+  box-shadow: 0 6px 16px rgba(4, 120, 87, 0.25);
+}
+
+.kitchen-docked-scanner-wrap {
+  max-width: var(--max-width);
+  width: 100%;
+  margin: 18px auto 0;
+  padding: 0 24px;
+}
+
+.kitchen-docked-card {
+  padding: 18px 20px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-strong);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1.5px solid rgba(4, 120, 87, 0.35);
+  box-shadow: var(--shadow-md);
+}
+
+.kitchen-docked-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
+  margin-bottom: 12px;
+}
+
+.kitchen-docked-grid {
+  display: grid;
+  grid-template-columns: minmax(240px, 340px) 1fr;
+  gap: 16px;
+  align-items: center;
+}
+
+.kitchen-docked-reader {
+  width: 100%;
+  min-height: 200px;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: #1c1917;
+  border: 1px solid rgba(28, 25, 23, 0.2);
+}
+
+.kitchen-docked-status-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.kitchen-docked-banner {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.kitchen-docked-banner.is-idle {
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid var(--glass-border);
+  color: var(--ink-secondary);
+}
+
+.kitchen-docked-banner.is-success {
+  background: #DCFCE7;
+  border: 1.5px solid #16A34A;
+  color: #14532D;
+}
+
+.kitchen-docked-banner.is-error {
+  background: #FEE2E2;
+  border: 1.5px solid #DC2626;
+  color: #991B1B;
+}
+
+.kitchen-docked-badge-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 800;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.kitchen-docked-banner.is-success .kitchen-docked-badge-icon {
+  background: #16A34A;
+}
+
+.kitchen-docked-banner.is-error .kitchen-docked-badge-icon {
+  background: #DC2626;
+}
+
+@media (max-width: 780px) {
+  .kitchen-docked-scanner-wrap {
+    padding: 0 16px;
+  }
+
+  .kitchen-docked-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .kitchen-pay-row {
