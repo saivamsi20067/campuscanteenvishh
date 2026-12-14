@@ -29,6 +29,16 @@ function isValidCampusEmail(email) {
   return CAMPUS_EMAIL_REGEX.test(String(email || '').trim());
 }
 
+function isValidRoleRegistrationEmail(email, role) {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!CAMPUS_EMAIL_REGEX.test(clean)) return false;
+  const localPart = clean.split('@')[0] || '';
+  if (role === 'Faculty') {
+    return /^[a-z]/i.test(localPart);
+  }
+  return /^2/.test(localPart);
+}
+
 function validateStrongPassword(password) {
   const pw = String(password || '');
   if (pw.length < 8) {
@@ -720,7 +730,7 @@ async function initiateWalletTopUpCheckout(rawAmount) {
   }
 }
 
-async function dispatchSignupOtpEmail({ email, name, campusId }) {
+async function dispatchSignupOtpEmail({ email, name, campusId, role }) {
   const cleanEmail = String(email || '').trim().toLowerCase();
   signupOtpDelivery = 'sending';
   authError = '';
@@ -734,7 +744,7 @@ async function dispatchSignupOtpEmail({ email, name, campusId }) {
     res = await fetch(`${API_BASE_URL}/api/send-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: cleanEmail, name, campusId })
+      body: JSON.stringify({ email: cleanEmail, name, campusId, role })
     });
     data = await res.json().catch(() => ({}));
   } catch (err) {
@@ -3173,7 +3183,8 @@ document.addEventListener('click', (e) => {
       dispatchSignupOtpEmail({
         email: signupPending.email,
         name: signupPending.name,
-        campusId: signupPending.campusId
+        campusId: signupPending.campusId,
+        role: signupPending.role
       });
     }
     return;
@@ -3503,6 +3514,11 @@ document.addEventListener('submit', async (e) => {
         return;
       }
 
+      if (!isValidRoleRegistrationEmail(email, signupRole)) {
+        authError = 'Please enter a valid @vishnu.edu.in campus email address for the selected role.';
+        return;
+      }
+
       const passwordError = validateStrongPassword(password);
       if (passwordError) {
         authError = passwordError;
@@ -3527,7 +3543,8 @@ document.addEventListener('submit', async (e) => {
       await dispatchSignupOtpEmail({
         email,
         name: fullName,
-        campusId: collegeId
+        campusId: collegeId,
+        role: signupRole
       });
     } catch (err) {
       authError = formatFirebaseError(err, 'Unable to start sign-up verification.');
@@ -3556,6 +3573,12 @@ document.addEventListener('submit', async (e) => {
 
       if (!isValidCampusEmail(signupPending.email)) {
         authError = 'Sign-up is restricted to @vishnu.edu.in campus email addresses.';
+        signupStep = 1;
+        return;
+      }
+
+      if (!isValidRoleRegistrationEmail(signupPending.email, signupPending.role)) {
+        authError = 'Please enter a valid @vishnu.edu.in campus email address for the selected role.';
         signupStep = 1;
         return;
       }

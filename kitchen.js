@@ -36,6 +36,11 @@ const kitchenDb = kitchenApp ? getFirestore(kitchenApp) : null;
 
 const EYE_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`;
 const EYE_OFF_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
+const SEARCH_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`;
+const CLOCK_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>`;
+const CHECK_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
+const X_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+const QR_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M19 14v3"/><path d="M14 19h7"/></svg>`;
 
 let isUnlocked = false;
 let isSubmittingPin = false;
@@ -52,6 +57,9 @@ let liveKitchenWaitMinutes = 10;
 let updatingOrderIds = new Set();
 const studentProfileCache = new Map();
 const draftPrepMinutesByOrder = new Map();
+const expandedPrepOrderIds = new Set();
+const laneSearchOpen = { incoming: false, preparing: false, ready: false };
+const laneSearchQuery = { incoming: '', preparing: '', ready: '' };
 
 // New Order Ringing Alert Modal State
 let activeAlertOrderId = null;
@@ -1535,29 +1543,34 @@ function renderQrScannerModal() {
   backdrop.setAttribute('aria-hidden', 'false');
 }
 
-function renderCardActions(order, stage) {
+function renderCardActions(order, stage, { compact = false, prepMins = 10 } = {}) {
   const isBusy = updatingOrderIds.has(order.id);
   const alreadyRefunded = order.refundStatus === 'refunded';
+  const prepEditorOpen = expandedPrepOrderIds.has(order.id);
 
   if (stage === 'incoming') {
     return `
-      <div class="kitchen-card-btn-group">
+      <div class="kitchen-shortcut-group">
         <button
           type="button"
-          class="btn kitchen-danger-btn btn-sm"
+          class="kitchen-shortcut-btn is-danger"
           data-open-refund="${escapeHtml(order.id)}"
           data-refund-status="Rejected"
+          title="Reject & Refund"
+          aria-label="Reject and refund order #${escapeHtml(order.id)}"
           ${isBusy || alreadyRefunded ? 'disabled' : ''}
         >
-          Reject &amp; Refund
+          ${X_ICON}<span>${compact ? 'Reject' : 'Reject & Refund'}</span>
         </button>
         <button
           type="button"
-          class="btn kitchen-espresso-btn kitchen-action-btn btn-sm"
+          class="kitchen-shortcut-btn is-espresso"
           data-open-alert="${escapeHtml(order.id)}"
+          title="Accept & Set Prep Time"
+          aria-label="Accept order #${escapeHtml(order.id)}"
           ${isBusy ? 'disabled' : ''}
         >
-          Accept &amp; Set Time
+          ${CHECK_ICON}<span>${compact ? 'Accept' : 'Accept & Set Time'}</span>
         </button>
       </div>
     `;
@@ -1565,24 +1578,39 @@ function renderCardActions(order, stage) {
 
   if (stage === 'preparing') {
     return `
-      <div class="kitchen-card-btn-group">
+      <div class="kitchen-shortcut-group">
         <button
           type="button"
-          class="btn kitchen-danger-btn btn-sm"
-          data-open-refund="${escapeHtml(order.id)}"
-          data-refund-status="Cancelled"
-          ${isBusy || alreadyRefunded ? 'disabled' : ''}
+          class="kitchen-shortcut-btn is-subtle ${prepEditorOpen ? 'is-active' : ''}"
+          data-toggle-prep-editor="${escapeHtml(order.id)}"
+          title="Change approx. prep time"
+          aria-label="Change prep time for #${escapeHtml(order.id)}"
+          aria-expanded="${prepEditorOpen ? 'true' : 'false'}"
+          ${isBusy ? 'disabled' : ''}
         >
-          Cancel &amp; Refund
+          ${CLOCK_ICON}<span>${prepMins}m</span>
         </button>
         <button
           type="button"
-          class="btn kitchen-espresso-btn kitchen-action-btn btn-sm"
+          class="kitchen-shortcut-btn is-danger"
+          data-open-refund="${escapeHtml(order.id)}"
+          data-refund-status="Cancelled"
+          title="Cancel & Refund"
+          aria-label="Cancel and refund order #${escapeHtml(order.id)}"
+          ${isBusy || alreadyRefunded ? 'disabled' : ''}
+        >
+          ${X_ICON}<span>Refund</span>
+        </button>
+        <button
+          type="button"
+          class="kitchen-shortcut-btn is-espresso"
           data-kitchen-action="ready"
           data-order-id="${escapeHtml(order.id)}"
+          title="Mark Order Ready"
+          aria-label="Mark order #${escapeHtml(order.id)} ready"
           ${isBusy ? 'disabled' : ''}
         >
-          ${isBusy ? 'Updating...' : 'Mark Order Ready'}
+          ${CHECK_ICON}<span>${isBusy ? '...' : 'Ready'}</span>
         </button>
       </div>
     `;
@@ -1590,32 +1618,38 @@ function renderCardActions(order, stage) {
 
   if (stage === 'ready') {
     return `
-      <div class="kitchen-card-btn-group">
+      <div class="kitchen-shortcut-group">
         <button
           type="button"
-          class="btn kitchen-danger-btn btn-sm"
+          class="kitchen-shortcut-btn is-danger"
           data-open-refund="${escapeHtml(order.id)}"
           data-refund-status="Cancelled"
+          title="Cancel & Refund"
+          aria-label="Cancel and refund order #${escapeHtml(order.id)}"
           ${isBusy || alreadyRefunded ? 'disabled' : ''}
         >
-          Cancel &amp; Refund
+          ${X_ICON}<span>Refund</span>
         </button>
         <button
           type="button"
-          class="btn btn-secondary btn-sm"
+          class="kitchen-shortcut-btn is-subtle"
           data-open-qr-scanner="true"
+          title="Scan Pickup QR"
+          aria-label="Scan pickup QR"
           ${isBusy ? 'disabled' : ''}
         >
-          Scan Pickup QR
+          ${QR_ICON}<span>QR</span>
         </button>
         <button
           type="button"
-          class="btn kitchen-espresso-btn kitchen-action-btn btn-sm"
+          class="kitchen-shortcut-btn is-espresso"
           data-kitchen-action="pickup"
           data-order-id="${escapeHtml(order.id)}"
+          title="Manual Handover (Picked Up)"
+          aria-label="Mark order #${escapeHtml(order.id)} picked up"
           ${isBusy ? 'disabled' : ''}
         >
-          ${isBusy ? 'Confirming...' : 'Manual Handover'}
+          ${CHECK_ICON}<span>${isBusy ? '...' : 'Done'}</span>
         </button>
       </div>
     `;
@@ -1689,7 +1723,28 @@ function renderLoginGate() {
   `;
 }
 
-function renderKitchenOrderCard(order) {
+function filterLaneOrders(orderList, laneId) {
+  const rawQuery = String(laneSearchQuery[laneId] || '').trim().toLowerCase();
+  if (!rawQuery) return orderList;
+  const cleanQuery = rawQuery.replace(/^#/, '');
+  return orderList.filter((order) => {
+    const idMatch = String(order.id || '').toLowerCase().includes(cleanQuery);
+    if (idMatch) return true;
+    const items = Array.isArray(order.items) ? order.items : [];
+    return items.some((item) => String(item.name || '').toLowerCase().includes(rawQuery));
+  });
+}
+
+function getLaneEmptyText(laneId, totalInLane) {
+  if (totalInLane > 0 && laneSearchQuery[laneId]) {
+    return `No matches for "${escapeHtml(laneSearchQuery[laneId])}".`;
+  }
+  if (laneId === 'incoming') return 'No incoming orders right now.';
+  if (laneId === 'preparing') return 'No orders currently preparing.';
+  return 'No orders waiting at counter.';
+}
+
+function renderKitchenOrderCard(order, { compact = false } = {}) {
   const stage = normalizeKitchenStage(order);
   const createdMs = getOrderCreatedMs(order);
   const { studentName, rollNumber } = getStudentDisplay(order);
@@ -1699,14 +1754,15 @@ function renderKitchenOrderCard(order) {
   const draftPrep = draftPrepMinutesByOrder.get(order.id) ?? prepMins;
   const estReadyMs = getOrderEstimatedReadyMs(order);
   const isBusy = updatingOrderIds.has(order.id);
+  const prepEditorOpen = expandedPrepOrderIds.has(order.id);
 
   const statusBadgeText =
     stage === 'incoming'
-      ? 'Order Confirmed'
+      ? 'Confirmed'
       : stage === 'preparing'
-        ? 'Being Prepared'
+        ? 'Preparing'
         : stage === 'ready'
-          ? 'Order Ready'
+          ? 'Ready'
           : stage === 'cancelled'
             ? order.status
             : 'Picked Up';
@@ -1721,48 +1777,64 @@ function renderKitchenOrderCard(order) {
             ? 'approved'
             : '';
 
+  const compactPayLabel = isRazorpayOrder(order)
+    ? `Razorpay${order.razorpayPaymentId || order.transactionId ? ` · ${String(order.razorpayPaymentId || order.transactionId).slice(-8)}` : ''}`
+    : 'Wallet';
+
   return `
-    <article class="order-card kitchen-order-card">
+    <article class="order-card kitchen-order-card ${compact ? 'is-compact' : ''}">
       <div class="order-card-head">
         <div class="kitchen-card-identity">
-          <span class="kitchen-token-badge">#${escapeHtml(order.id)}</span>
+          <span class="kitchen-token-badge ${compact ? 'is-compact' : ''}">#${escapeHtml(order.id)}</span>
           <div class="kitchen-student-meta">
             <div class="kitchen-student-name">${escapeHtml(studentName)}</div>
-            <div class="kitchen-student-roll">Roll No: <strong>${escapeHtml(rollNumber)}</strong></div>
+            <div class="kitchen-student-roll">
+              <strong>${escapeHtml(rollNumber)}</strong> · ${formatClock(createdMs)}${stage === 'preparing' ? ` · Est. ${formatClock(estReadyMs)}` : ''}
+            </div>
           </div>
         </div>
         <span class="status-pill ${statusBadgeClass}" ${stage === 'cancelled' ? 'style="background: #FEE2E2; color: #DC2626; border: 1px solid #DC2626; font-weight: 700;"' : ''}>${escapeHtml(statusBadgeText)}</span>
       </div>
 
-      <div class="kitchen-order-submeta">
-        <span>Placed: <strong>${formatClock(createdMs)}</strong></span>
-        <span>·</span>
-        <span>${escapeHtml(order.slotLabel || 'ASAP')}</span>
-        <span>·</span>
-        <span>${escapeHtml(order.counter || 'Counter A · Lake View')}</span>
-      </div>
+      ${compact ? '' : `
+        <div class="kitchen-order-submeta">
+          <span>Placed: <strong>${formatClock(createdMs)}</strong></span>
+          <span>·</span>
+          <span>${escapeHtml(order.slotLabel || 'ASAP')}</span>
+          <span>·</span>
+          <span>${escapeHtml(order.counter || 'Counter A · Lake View')}</span>
+        </div>
+      `}
 
-      <ul class="order-items-list kitchen-items-list">
+      <ul class="order-items-list kitchen-items-list ${compact ? 'is-compact' : ''}">
         ${items
           .map(
             (item) => `
             <li>
-              <span class="kitchen-item-name"><strong>${Number(item.qty) || 1}×</strong> ${escapeHtml(item.name)}</span>
-              <span class="kitchen-item-line-total">${formatMoney((Number(item.price) || 0) * (Number(item.qty) || 1))}</span>
+              <span class="kitchen-item-name ${compact ? 'is-compact' : ''}"><strong>${Number(item.qty) || 1}×</strong> ${escapeHtml(item.name)}</span>
+              <span class="kitchen-item-line-total ${compact ? 'is-compact' : ''}">${formatMoney((Number(item.price) || 0) * (Number(item.qty) || 1))}</span>
             </li>
           `
           )
           .join('')}
       </ul>
 
-      ${renderPaymentBadge(order)}
-
-      ${stage === 'preparing'
+      ${compact
         ? `
-          <div class="kitchen-inline-prep-box">
+          <div class="kitchen-compact-meta-row">
+            <span class="kitchen-pay-badge ${isRazorpayOrder(order) ? 'is-razorpay' : 'is-wallet'}">${escapeHtml(compactPayLabel)}</span>
+            <span class="kitchen-compact-slot">${escapeHtml(order.slotLabel || 'ASAP')}</span>
+          </div>
+        `
+        : renderPaymentBadge(order)
+      }
+
+      ${stage === 'preparing' && (prepEditorOpen || !compact)
+        ? `
+          <div class="kitchen-inline-prep-box is-compact">
             <div class="kitchen-inline-prep-head">
-              <span>Approx. ~<strong>${prepMins} mins</strong> · Est. Ready <strong>${formatClock(estReadyMs)}</strong></span>
-              <span class="kitchen-approx-note">Approximate time only</span>
+              <span>Approx. ~<strong>${prepMins}m</strong> · Ready <strong>${formatClock(estReadyMs)}</strong></span>
+              <span class="kitchen-approx-note">Approx. only</span>
             </div>
             <div class="kitchen-inline-prep-controls">
               <button type="button" class="kitchen-mini-step" data-card-prep-delta="-5" data-order-id="${escapeHtml(order.id)}" ${isBusy ? 'disabled' : ''}>−5m</button>
@@ -1783,7 +1855,7 @@ function renderKitchenOrderCard(order) {
                 data-update-card-prep="${escapeHtml(order.id)}"
                 ${isBusy ? 'disabled' : ''}
               >
-                Update Approx. Time
+                Set
               </button>
             </div>
           </div>
@@ -1798,14 +1870,67 @@ function renderKitchenOrderCard(order) {
           : ''
       }
 
-      <div class="kitchen-card-footer">
-        <div class="kitchen-order-total">
-          <span>Order Total</span>
+      <div class="kitchen-card-footer ${compact ? 'is-compact' : ''}">
+        <div class="kitchen-order-total ${compact ? 'is-compact' : ''}">
+          ${compact ? '' : '<span>Order Total</span>'}
           <strong>${formatMoney(total)}</strong>
         </div>
-        ${renderCardActions(order, stage)}
+        ${renderCardActions(order, stage, { compact, prepMins })}
       </div>
     </article>
+  `;
+}
+
+function updateSingleLaneCards(laneId) {
+  const laneOrdersAll = orders.filter((o) => normalizeKitchenStage(o) === laneId);
+  const filtered = filterLaneOrders(laneOrdersAll, laneId);
+  const scrollEl = document.querySelector(`[data-lane-scroll="${laneId}"]`);
+  const countEl = document.querySelector(`[data-lane-count="${laneId}"]`);
+  if (countEl) {
+    countEl.textContent = laneSearchQuery[laneId]
+      ? `${filtered.length}/${laneOrdersAll.length}`
+      : String(laneOrdersAll.length);
+  }
+  if (scrollEl) {
+    scrollEl.innerHTML =
+      filtered.length === 0
+        ? `<div class="kitchen-lane-empty">${getLaneEmptyText(laneId, laneOrdersAll.length)}</div>`
+        : filtered.map((ord) => renderKitchenOrderCard(ord, { compact: true })).join('');
+  }
+}
+
+function renderLaneSearchSlotHtml(lane) {
+  const isOpen = Boolean(laneSearchOpen[lane.id]);
+  if (isOpen) {
+    return `
+      <div class="kitchen-lane-search-box">
+        <input
+          id="lane-search-input-${lane.id}"
+          class="kitchen-lane-search-input"
+          type="search"
+          data-lane-search-input="${lane.id}"
+          placeholder="#Token or dish..."
+          value="${escapeHtml(laneSearchQuery[lane.id] || '')}"
+          aria-label="Search ${lane.label} orders"
+        />
+        <button
+          type="button"
+          class="kitchen-lane-search-close"
+          data-close-lane-search="${lane.id}"
+          aria-label="Close ${lane.label} search"
+          title="Clear & close search"
+        >✕</button>
+      </div>
+    `;
+  }
+  return `
+    <button
+      type="button"
+      class="kitchen-lane-search-btn"
+      data-open-lane-search="${lane.id}"
+      aria-label="Search ${lane.label} by order number or item"
+      title="Search order # or item"
+    >${SEARCH_ICON}</button>
   `;
 }
 
@@ -1832,9 +1957,9 @@ function renderDashboard() {
   const readyCount = grouped.ready.length;
 
   const lanes = [
-    { id: 'incoming', label: 'Incoming', orders: grouped.incoming, empty: 'No incoming orders right now.' },
-    { id: 'preparing', label: 'Preparing', orders: grouped.preparing, empty: 'No orders currently preparing.' },
-    { id: 'ready', label: 'Ready for Pickup', orders: grouped.ready, empty: 'No orders waiting at counter.' }
+    { id: 'incoming', label: 'Incoming', orders: grouped.incoming },
+    { id: 'preparing', label: 'Preparing', orders: grouped.preparing },
+    { id: 'ready', label: 'Ready for Pickup', orders: grouped.ready }
   ];
 
   const historyTabs = [
@@ -1877,21 +2002,30 @@ function renderDashboard() {
 
     <section class="kitchen-lanes-grid" aria-label="Side-by-side active kitchen lanes">
       ${lanes
-        .map(
-          (lane) => `
+        .map((lane) => {
+          const filtered = filterLaneOrders(lane.orders, lane.id);
+          const countText = laneSearchQuery[lane.id]
+            ? `${filtered.length}/${lane.orders.length}`
+            : String(lane.orders.length);
+          return `
           <div class="kitchen-lane" data-lane-id="${lane.id}">
             <div class="kitchen-lane-head is-${lane.id}">
-              <span>${lane.label}</span>
-              <span class="kitchen-lane-count">${lane.orders.length}</span>
+              <div class="kitchen-lane-head-left">
+                <span>${lane.label}</span>
+                <span class="kitchen-lane-count" data-lane-count="${lane.id}">${countText}</span>
+              </div>
+              <div class="kitchen-lane-search-slot" data-lane-search-slot="${lane.id}">
+                ${renderLaneSearchSlotHtml(lane)}
+              </div>
             </div>
             <div class="kitchen-lane-scroll" data-lane-scroll="${lane.id}">
-              ${lane.orders.length === 0
-                ? `<div class="kitchen-lane-empty">${lane.empty}</div>`
-                : lane.orders.map((ord) => renderKitchenOrderCard(ord)).join('')}
+              ${filtered.length === 0
+                ? `<div class="kitchen-lane-empty">${getLaneEmptyText(lane.id, lane.orders.length)}</div>`
+                : filtered.map((ord) => renderKitchenOrderCard(ord, { compact: true })).join('')}
             </div>
           </div>
-        `
-        )
+        `;
+        })
         .join('')}
     </section>
 
@@ -1923,7 +2057,7 @@ function renderDashboard() {
       `
       : `
         <div class="kitchen-orders-grid">
-          ${historyOrders.map((ord) => renderKitchenOrderCard(ord)).join('')}
+          ${historyOrders.map((ord) => renderKitchenOrderCard(ord, { compact: false })).join('')}
         </div>
       `}
   `;
@@ -1981,17 +2115,78 @@ function render() {
   main.querySelectorAll('[data-lane-scroll]').forEach((el) => {
     savedScrolls[el.dataset.laneScroll] = el.scrollTop;
   });
+  const activeEl = document.activeElement;
+  const activeId = activeEl && activeEl.id && main.contains(activeEl) ? activeEl.id : '';
+  const activeSelStart =
+    activeEl && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
+  const activeSelEnd =
+    activeEl && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
+
   main.innerHTML = isUnlocked ? renderDashboard() : renderLoginGate();
   main.querySelectorAll('[data-lane-scroll]').forEach((el) => {
     const prev = savedScrolls[el.dataset.laneScroll];
     if (typeof prev === 'number' && prev > 0) el.scrollTop = prev;
   });
+  if (activeId) {
+    const restored = document.getElementById(activeId);
+    if (restored) {
+      restored.focus({ preventScroll: true });
+      if (activeSelStart !== null && typeof restored.setSelectionRange === 'function') {
+        try {
+          restored.setSelectionRange(activeSelStart, activeSelEnd ?? activeSelStart);
+        } catch { }
+      }
+    }
+  }
 }
 
 // ==========================================
 // Event Delegation
 // ==========================================
 document.addEventListener('click', async (e) => {
+  const openSearchBtn = e.target.closest('[data-open-lane-search]');
+  if (openSearchBtn) {
+    const laneId = openSearchBtn.dataset.openLaneSearch;
+    if (laneId && laneId in laneSearchOpen) {
+      laneSearchOpen[laneId] = true;
+      const slot = document.querySelector(`[data-lane-search-slot="${laneId}"]`);
+      if (slot) {
+        slot.innerHTML = renderLaneSearchSlotHtml({ id: laneId, label: laneId });
+      } else {
+        render();
+      }
+      const inputEl = document.getElementById(`lane-search-input-${laneId}`);
+      if (inputEl) inputEl.focus();
+    }
+    return;
+  }
+
+  const closeSearchBtn = e.target.closest('[data-close-lane-search]');
+  if (closeSearchBtn) {
+    const laneId = closeSearchBtn.dataset.closeLaneSearch;
+    if (laneId && laneId in laneSearchOpen) {
+      laneSearchOpen[laneId] = false;
+      laneSearchQuery[laneId] = '';
+      const slot = document.querySelector(`[data-lane-search-slot="${laneId}"]`);
+      if (slot) {
+        slot.innerHTML = renderLaneSearchSlotHtml({ id: laneId, label: laneId });
+      }
+      updateSingleLaneCards(laneId);
+    }
+    return;
+  }
+
+  const togglePrepBtn = e.target.closest('[data-toggle-prep-editor]');
+  if (togglePrepBtn) {
+    const orderId = togglePrepBtn.dataset.togglePrepEditor;
+    if (orderId) {
+      if (expandedPrepOrderIds.has(orderId)) expandedPrepOrderIds.delete(orderId);
+      else expandedPrepOrderIds.add(orderId);
+      updateSingleLaneCards('preparing');
+    }
+    return;
+  }
+
   const tabBtn = e.target.closest('[data-kitchen-tab]');
   if (tabBtn) {
     activeHistoryTab = tabBtn.dataset.kitchenTab || 'pickedup';
@@ -2239,6 +2434,12 @@ document.addEventListener('click', async (e) => {
 });
 
 document.addEventListener('input', (e) => {
+  const laneSearchLaneId = e.target.dataset && e.target.dataset.laneSearchInput;
+  if (laneSearchLaneId && laneSearchLaneId in laneSearchQuery) {
+    laneSearchQuery[laneSearchLaneId] = e.target.value;
+    updateSingleLaneCards(laneSearchLaneId);
+    return;
+  }
   if (e.target.id === 'kitchen-pin-input') {
     pinDraft = e.target.value;
     if (pinError) {

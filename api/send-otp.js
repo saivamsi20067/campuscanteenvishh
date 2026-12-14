@@ -188,7 +188,7 @@ module.exports = async (req, res) => {
     }
 
     const body = await parseBody(req);
-    const { action = 'send', email, otp, token, newPassword, appUrl } = body || {};
+    const { action = 'send', email, otp, token, newPassword, appUrl, role } = body || {};
     const cleanEmail = String(email || '').trim().toLowerCase();
 
     if (!cleanEmail) {
@@ -348,6 +348,17 @@ module.exports = async (req, res) => {
 
       await otpDocRef.delete().catch(() => {});
       return res.status(200).json({ success: true, verified: true, message: 'OTP verified successfully' });
+    }
+
+    if (role === 'Student' || role === 'Faculty') {
+      const localPart = cleanEmail.split('@')[0] || '';
+      const roleValid = role === 'Faculty' ? /^[a-z]/i.test(localPart) : /^2/.test(localPart);
+      if (!roleValid) {
+        return res.status(400).json({
+          success: false,
+          error: 'Please enter a valid @vishnu.edu.in campus email address for the selected role.'
+        });
+      }
     }
 
     let smtp;
