@@ -2302,8 +2302,9 @@ h1, h2, h3, h4 {
   pointer-events: none;
 }
 
+.text-input.wallet-rupee-input,
 .wallet-rupee-input {
-  padding-left: 28px;
+  padding-left: 30px;
   font-weight: 600;
 }
 
@@ -3065,6 +3066,11 @@ h1, h2, h3, h4 {
     align-items: stretch;
   }
 
+  .wallet-rupee-input-wrap {
+    flex: none;
+    width: 100%;
+  }
+
   .wallet-custom-row .btn {
     width: 100%;
   }
@@ -3593,11 +3599,67 @@ h1, h2, h3, h4 {
   margin-top: 4px;
 }
 
+.kitchen-tabs-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
 .kitchen-tabs-bar {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  margin-bottom: 18px;
+  margin-bottom: 0;
+}
+
+.kitchen-tab-search-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.kitchen-tab-search-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--glass-border);
+  background: var(--surface);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: all 0.2s ease;
+}
+
+.kitchen-tab-search-btn:hover {
+  background: var(--surface-strong);
+  color: var(--ink);
+}
+
+.kitchen-tab-search-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.kitchen-tab-search-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 240px;
+  max-width: 100%;
+  background: var(--surface-strong);
+  border: 1px solid rgba(57, 46, 42, 0.24);
+  border-radius: var(--radius-pill);
+  padding: 5px 10px 5px 14px;
+  box-shadow: var(--shadow-sm);
 }
 
 .kitchen-lanes-grid {
@@ -3818,8 +3880,8 @@ h1, h2, h3, h4 {
 
 .kitchen-orders-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
 }
 
 .kitchen-order-card {
@@ -4269,6 +4331,12 @@ h1, h2, h3, h4 {
 
   .kitchen-lane {
     scroll-snap-align: start;
+  }
+}
+
+@media (max-width: 1120px) {
+  .kitchen-orders-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

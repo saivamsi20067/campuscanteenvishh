@@ -23,7 +23,7 @@ import {
 
 const STORAGE_KEY = 'vishnu_canoe_cuisine_v1';
 const API_BASE_URL = 'https://campuscanteenvishh.vercel.app';
-const CAMPUS_EMAIL_REGEX = /^[a-z0-9._%+-]+@vishnu\.edu\.in$/i;
+const CAMPUS_EMAIL_REGEX = /^[^\s@]+@vishnu\.edu\.in$/i;
 
 function isValidCampusEmail(email) {
   return CAMPUS_EMAIL_REGEX.test(String(email || '').trim());
@@ -34,9 +34,9 @@ function isValidRoleRegistrationEmail(email, role) {
   if (!CAMPUS_EMAIL_REGEX.test(clean)) return false;
   const localPart = clean.split('@')[0] || '';
   if (role === 'Faculty') {
-    return /^[a-z]/i.test(localPart);
+    return /^[a-z]/i.test(localPart) && !localPart.startsWith('2');
   }
-  return /^2/.test(localPart);
+  return localPart.startsWith('2');
 }
 
 function validateStrongPassword(password) {
@@ -236,6 +236,10 @@ let unsubscribeKitchenSettings = null;
 let liveKitchenApproxWait = null;
 const highlightedPrepOrderIds = new Set();
 const lastKnownPrepUpdates = new Map();
+const lastKnownOrderStages = new Map();
+let studentAudioCtx = null;
+let studentBellAudioEl = null;
+let studentBellBlobUrl = '';
 let isClaimingLoginSession = false;
 let isHandlingRemoteLogout = false;
 let activeLocalSessionToken = '';
@@ -408,6 +412,7 @@ function resetUserScopedSession({ preserveCart = false } = {}) {
   }
   highlightedPrepOrderIds.clear();
   lastKnownPrepUpdates.clear();
+  lastKnownOrderStages.clear();
   state.orders = [];
   state.walletTransactions = [];
   state.paymentMethod = 'razorpay';
@@ -625,6 +630,155 @@ async function syncWalletHistory(uid) {
   }
 }
 
+function ensureStudentCompletionAudioEl() {
+  if (studentBellAudioEl) return studentBellAudioEl;
+  try {
+    const sampleRate = 22050;
+    const durationSec = 0.72;
+    const totalSamples = Math.floor(sampleRate * durationSec);
+    const buffer = new ArrayBuffer(44 + totalSamples * 2);
+    const view = new DataView(buffer);
+    const writeStr = (offset, str) => {
+      for (let i = 0; i < str.length; i += 1) view.setUint8(offset + i, str.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + totalSamples * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, totalSamples * 2, true);
+
+    const notes = [
+      { freq: 587.33, start: 0.0, dur: 0.24 },
+      { freq: 880.0, start: 0.11, dur: 0.26 },
+      { freq: 1174.66, start: 0.22, dur: 0.48 }
+    ];
+    for (let i = 0; i < totalSamples; i += 1) {
+      const t = i / sampleRate;
+      let sample = 0;
+      for (const n of notes) {
+        if (t >= n.start && t <= n.start + n.dur) {
+          const dt = t - n.start;
+          const env = Math.min(1, dt / 0.012) * Math.exp(-6.2 * dt);
+          sample += env * (0.65 * Math.sin(2 * Math.PI * n.freq * dt) + 0.22 * Math.sin(2 * Math.PI * n.freq * 2 * dt));
+        }
+      }
+      const clamped = Math.max(-0.92, Math.min(0.92, sample * 0.85));
+      view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
+    }
+    studentBellBlobUrl = URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+    studentBellAudioEl = new Audio(studentBellBlobUrl);
+    studentBellAudioEl.preload = 'auto';
+    studentBellAudioEl.volume = 1.0;
+    return studentBellAudioEl;
+  } catch {
+    return null;
+  }
+}
+
+function playStudentCompletionWavFallback() {
+  try {
+    const el = ensureStudentCompletionAudioEl();
+    if (!el) return;
+    el.muted = false;
+    el.volume = 1.0;
+    el.currentTime = 0;
+    el.play().catch(() => {});
+  } catch { }
+}
+
+function unlockStudentAudio() {
+  try {
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtor) {
+      if (!studentAudioCtx) studentAudioCtx = new AudioCtor();
+      if (studentAudioCtx.state !== 'running') {
+        studentAudioCtx.resume().catch(() => {});
+        const osc = studentAudioCtx.createOscillator();
+        const gain = studentAudioCtx.createGain();
+        gain.gain.setValueAtTime(0.0001, studentAudioCtx.currentTime);
+        osc.connect(gain);
+        gain.connect(studentAudioCtx.destination);
+        osc.start(studentAudioCtx.currentTime);
+        osc.stop(studentAudioCtx.currentTime + 0.02);
+      }
+    }
+    const el = ensureStudentCompletionAudioEl();
+    if (el && el.paused && !el._unlocked) {
+      el.muted = true;
+      el.play()
+        .then(() => {
+          el.pause();
+          el.currentTime = 0;
+          el.muted = false;
+          el._unlocked = true;
+        })
+        .catch(() => {
+          el.muted = false;
+        });
+    }
+  } catch { }
+}
+
+function playStudentOrderCompletedSound() {
+  try {
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) {
+      playStudentCompletionWavFallback();
+      return;
+    }
+    if (!studentAudioCtx) studentAudioCtx = new AudioCtor();
+    const triggerWebAudio = () => {
+      const comp = studentAudioCtx.createDynamicsCompressor();
+      comp.threshold.setValueAtTime(-3, studentAudioCtx.currentTime);
+      comp.ratio.setValueAtTime(4, studentAudioCtx.currentTime);
+      const master = studentAudioCtx.createGain();
+      master.gain.setValueAtTime(0.85, studentAudioCtx.currentTime);
+      comp.connect(master);
+      master.connect(studentAudioCtx.destination);
+
+      const now = studentAudioCtx.currentTime + 0.01;
+      [587.33, 880, 1174.66].forEach((freq, i) => {
+        const osc = studentAudioCtx.createOscillator();
+        const gain = studentAudioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + i * 0.1);
+        gain.gain.setValueAtTime(0.001, now + i * 0.1);
+        gain.gain.linearRampToValueAtTime(0.7, now + i * 0.1 + 0.014);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.1 + 0.34);
+        osc.connect(gain);
+        gain.connect(comp);
+        osc.start(now + i * 0.1);
+        osc.stop(now + i * 0.1 + 0.36);
+      });
+    };
+    if (studentAudioCtx.state === 'running') {
+      triggerWebAudio();
+    } else {
+      studentAudioCtx
+        .resume()
+        .then(() => {
+          if (studentAudioCtx.state === 'running') triggerWebAudio();
+          else playStudentCompletionWavFallback();
+        })
+        .catch(() => playStudentCompletionWavFallback());
+    }
+  } catch {
+    playStudentCompletionWavFallback();
+  }
+}
+
+document.addEventListener('pointerdown', unlockStudentAudio, { capture: true, passive: true });
+document.addEventListener('touchstart', unlockStudentAudio, { capture: true, passive: true });
+document.addEventListener('click', unlockStudentAudio, { capture: true, passive: true });
+
 function subscribeToUserOrders(uid) {
   if (!isFirebaseConfigured() || !db || !uid) return;
   if (unsubscribeOrders) {
@@ -649,6 +803,7 @@ function subscribeToUserOrders(uid) {
             .filter((o) => !o.uid || o.uid === uid)
             .map((o) => ({ ...o, uid: o.uid || uid }));
 
+      let completedOrderToastShown = false;
       for (const order of remoteOrders) {
         const updatedMarker = Number(order.prepTimeUpdatedAt || 0);
         const prevMarker = lastKnownPrepUpdates.get(order.id);
@@ -663,6 +818,15 @@ function subscribeToUserOrders(uid) {
           }, 4200);
         }
         lastKnownPrepUpdates.set(order.id, updatedMarker);
+
+        const nextStage = getOrderStage(order);
+        const prevStage = lastKnownOrderStages.get(order.id);
+        if (prevStage !== undefined && prevStage !== 'completed' && nextStage === 'completed') {
+          playStudentOrderCompletedSound();
+          showToast(`Order #${order.id} picked up! Enjoy your meal.`);
+          completedOrderToastShown = true;
+        }
+        lastKnownOrderStages.set(order.id, nextStage);
       }
 
       if (activeQrOrderId) {
@@ -671,7 +835,8 @@ function subscribeToUserOrders(uid) {
           closeQrModal();
           if (getOrderStage(activeOrder) === 'cancelled') {
             showToast(`Order #${activeOrder.id} was ${String(activeOrder.status || 'cancelled').toLowerCase()}.`);
-          } else if (getOrderStage(activeOrder) === 'completed') {
+          } else if (getOrderStage(activeOrder) === 'completed' && !completedOrderToastShown) {
+            playStudentOrderCompletedSound();
             showToast(`Order #${activeOrder.id} picked up! Enjoy your meal.`);
           }
         }
@@ -1712,9 +1877,9 @@ function renderSignupView() {
                     id="signup-email"
                     class="text-input"
                     type="email"
-                    pattern="[a-zA-Z0-9._%+-]+@vishnu\.edu\.in"
+                    pattern="[^\s@]+@vishnu\.edu\.in"
                     title="Only @vishnu.edu.in campus email addresses are allowed"
-                    placeholder="sneha.reddy@vishnu.edu.in"
+                    placeholder="name@vishnu.edu.in"
                     value="${defaultEmail.replace(/"/g, '&quot;')}"
                     required
                   />

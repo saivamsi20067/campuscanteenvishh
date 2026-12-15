@@ -352,7 +352,10 @@ module.exports = async (req, res) => {
 
     if (role === 'Student' || role === 'Faculty') {
       const localPart = cleanEmail.split('@')[0] || '';
-      const roleValid = role === 'Faculty' ? /^[a-z]/i.test(localPart) : /^2/.test(localPart);
+      const roleValid =
+        role === 'Faculty'
+          ? /^[a-z]/i.test(localPart) && !localPart.startsWith('2')
+          : localPart.startsWith('2');
       if (!roleValid) {
         return res.status(400).json({
           success: false,

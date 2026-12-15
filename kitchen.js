@@ -46,7 +46,7 @@ let isUnlocked = false;
 let isSubmittingPin = false;
 let pinDraft = '';
 let pinError = '';
-let activeHistoryTab = 'pickedup';
+let activeTab = 'incoming';
 let orders = [];
 let unsubscribeOrders = null;
 let unsubscribeKitchenSettings = null;
@@ -58,8 +58,8 @@ let updatingOrderIds = new Set();
 const studentProfileCache = new Map();
 const draftPrepMinutesByOrder = new Map();
 const expandedPrepOrderIds = new Set();
-const laneSearchOpen = { incoming: false, preparing: false, ready: false };
-const laneSearchQuery = { incoming: '', preparing: '', ready: '' };
+let tabSearchOpen = false;
+let tabSearchQuery = '';
 
 // New Order Ringing Alert Modal State
 let activeAlertOrderId = null;
@@ -1723,8 +1723,8 @@ function renderLoginGate() {
   `;
 }
 
-function filterLaneOrders(orderList, laneId) {
-  const rawQuery = String(laneSearchQuery[laneId] || '').trim().toLowerCase();
+function filterOrdersBySearchQuery(orderList) {
+  const rawQuery = String(tabSearchQuery || '').trim().toLowerCase();
   if (!rawQuery) return orderList;
   const cleanQuery = rawQuery.replace(/^#/, '');
   return orderList.filter((order) => {
@@ -1735,13 +1735,178 @@ function filterLaneOrders(orderList, laneId) {
   });
 }
 
-function getLaneEmptyText(laneId, totalInLane) {
-  if (totalInLane > 0 && laneSearchQuery[laneId]) {
-    return `No matches for "${escapeHtml(laneSearchQuery[laneId])}".`;
+function getTabEmptyMarkup(tabLabel, totalInTab) {
+  if (totalInTab > 0 && tabSearchQuery) {
+    return `
+      <div class="empty-state">
+        <h3>No matches for "${escapeHtml(tabSearchQuery)}"</h3>
+        <p>Try another order token (#CR-...) or dish name.</p>
+      </div>
+    `;
   }
-  if (laneId === 'incoming') return 'No incoming orders right now.';
-  if (laneId === 'preparing') return 'No orders currently preparing.';
-  return 'No orders waiting at counter.';
+  return `
+    <div class="empty-state">
+      <h3>No orders in "${escapeHtml(tabLabel)}"</h3>
+      <p>Incoming prepaid orders will trigger a loud chime and popup automatically.</p>
+    </div>
+  `;
+}
+
+function updateActiveTabOrdersGrid() {
+  const tabLabels = {
+    incoming: 'Incoming',
+    preparing: 'Preparing',
+    ready: 'Ready for Pickup',
+    pickedup: 'Picked Up',
+    cancelled: 'Rejected / Cancelled'
+  };
+  const stageOrders = orders.filter((o) => normalizeKitchenStage(o) === activeTab);
+  const filtered = filterOrdersBySearchQuery(stageOrders);
+  const container = document.getElementById('kitchen-orders-stage-body');
+  if (container) {
+    container.innerHTML =
+      filtered.length === 0
+        ? getTabEmptyMarkup(tabLabels[activeTab] || activeTab, stageOrders.length)
+        : `
+          <div class="kitchen-orders-grid">
+            ${filtered.map((ord) => renderKitchenOrderCard(ord, { compact: true })).join('')}
+          </div>
+        `;
+  }
+}
+
+function renderTabSearchSlotHtml() {
+  if (tabSearchOpen) {
+    return `
+      <div class="kitchen-tab-search-box">
+        <input
+          id="kitchen-tab-search-input"
+          class="kitchen-lane-search-input"
+          type="search"
+          placeholder="#Token or dish..."
+          value="${escapeHtml(tabSearchQuery)}"
+          aria-label="Search orders by token or item"
+        />
+        <button
+          type="button"
+          class="kitchen-lane-search-close"
+          data-close-tab-search="true"
+          aria-label="Close search"
+          title="Clear & close search"
+        >✕</button>
+      </div>
+    `;
+  }
+  return `
+    <button
+      type="button"
+      class="kitchen-tab-search-btn"
+      data-open-tab-search="true"
+      aria-label="Search orders by order number or item"
+      title="Search order # or item"
+    >${SEARCH_ICON}</button>
+  `;
+}
+
+function renderDashboard() {
+  const startOfToday = getStartOfTodayMs();
+  const todaysOrders = orders.filter((o) => getOrderCreatedMs(o) >= startOfToday);
+  const todaysNetRevenue = todaysOrders
+    .filter((o) => normalizeKitchenStage(o) !== 'cancelled' && o.refundStatus !== 'refunded')
+    .reduce((sum, o) => sum + getOrderTotal(o), 0);
+
+  const grouped = {
+    incoming: [],
+    preparing: [],
+    ready: [],
+    pickedup: [],
+    cancelled: []
+  };
+
+  for (const order of orders) {
+    grouped[normalizeKitchenStage(order)].push(order);
+  }
+
+  const activeInKitchenCount = grouped.incoming.length + grouped.preparing.length;
+  const readyCount = grouped.ready.length;
+
+  const tabs = [
+    { id: 'incoming', label: 'Incoming', count: grouped.incoming.length },
+    { id: 'preparing', label: 'Preparing', count: grouped.preparing.length },
+    { id: 'ready', label: 'Ready for Pickup', count: grouped.ready.length },
+    { id: 'pickedup', label: 'Picked Up', count: grouped.pickedup.length },
+    { id: 'cancelled', label: 'Rejected / Cancelled', count: grouped.cancelled.length }
+  ];
+
+  const activeTabMeta = tabs.find((t) => t.id === activeTab) || tabs[0];
+  const stageOrders = grouped[activeTab] || [];
+  const currentOrders = filterOrdersBySearchQuery(stageOrders);
+
+  return `
+    <div class="menu-header-bar kitchen-top-bar">
+      <div>
+        <p class="eyebrow">LAKE VIEW CANTEEN · LIVE KITCHEN QUEUE</p>
+        <h1>Kitchen Order Dashboard</h1>
+      </div>
+      <div class="kitchen-live-pill">
+        <span class="status-dot"></span>
+        <span>Real-Time Sync · Live Wait ~${liveKitchenWaitMinutes}m (Approx.)</span>
+      </div>
+    </div>
+
+    <section class="kitchen-stats-grid" aria-label="Today's Live Kitchen Statistics">
+      <div class="kitchen-stat-card">
+        <div class="metric-label">Today's Orders</div>
+        <div class="kitchen-stat-val">${todaysOrders.length}</div>
+      </div>
+      <div class="kitchen-stat-card">
+        <div class="metric-label">Active in Kitchen</div>
+        <div class="kitchen-stat-val">${activeInKitchenCount}</div>
+      </div>
+      <div class="kitchen-stat-card">
+        <div class="metric-label">Ready for Pickup</div>
+        <div class="kitchen-stat-val" style="color: #047857;">${readyCount}</div>
+      </div>
+      <div class="kitchen-stat-card">
+        <div class="metric-label">Today's Net Revenue</div>
+        <div class="kitchen-stat-val">${formatMoney(todaysNetRevenue)}</div>
+      </div>
+    </section>
+
+    <div class="kitchen-tabs-toolbar">
+      <div class="kitchen-tabs-bar" role="tablist" aria-label="Order queue stages">
+        ${tabs
+          .map(
+            (tab) => `
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${activeTab === tab.id ? 'true' : 'false'}"
+              class="kitchen-tab-btn ${activeTab === tab.id ? 'active' : ''}"
+              data-kitchen-tab="${tab.id}"
+            >
+              <span>${tab.label}</span>
+              <span class="kitchen-tab-count">${tab.count}</span>
+            </button>
+          `
+          )
+          .join('')}
+      </div>
+      <div class="kitchen-tab-search-wrap" id="kitchen-tab-search-slot">
+        ${renderTabSearchSlotHtml()}
+      </div>
+    </div>
+
+    <div id="kitchen-orders-stage-body">
+      ${currentOrders.length === 0
+        ? getTabEmptyMarkup(activeTabMeta.label, stageOrders.length)
+        : `
+          <div class="kitchen-orders-grid">
+            ${currentOrders.map((ord) => renderKitchenOrderCard(ord, { compact: true })).join('')}
+          </div>
+        `}
+    </div>
+  `;
 }
 
 function renderKitchenOrderCard(order, { compact = false } = {}) {
@@ -1881,188 +2046,6 @@ function renderKitchenOrderCard(order, { compact = false } = {}) {
   `;
 }
 
-function updateSingleLaneCards(laneId) {
-  const laneOrdersAll = orders.filter((o) => normalizeKitchenStage(o) === laneId);
-  const filtered = filterLaneOrders(laneOrdersAll, laneId);
-  const scrollEl = document.querySelector(`[data-lane-scroll="${laneId}"]`);
-  const countEl = document.querySelector(`[data-lane-count="${laneId}"]`);
-  if (countEl) {
-    countEl.textContent = laneSearchQuery[laneId]
-      ? `${filtered.length}/${laneOrdersAll.length}`
-      : String(laneOrdersAll.length);
-  }
-  if (scrollEl) {
-    scrollEl.innerHTML =
-      filtered.length === 0
-        ? `<div class="kitchen-lane-empty">${getLaneEmptyText(laneId, laneOrdersAll.length)}</div>`
-        : filtered.map((ord) => renderKitchenOrderCard(ord, { compact: true })).join('');
-  }
-}
-
-function renderLaneSearchSlotHtml(lane) {
-  const isOpen = Boolean(laneSearchOpen[lane.id]);
-  if (isOpen) {
-    return `
-      <div class="kitchen-lane-search-box">
-        <input
-          id="lane-search-input-${lane.id}"
-          class="kitchen-lane-search-input"
-          type="search"
-          data-lane-search-input="${lane.id}"
-          placeholder="#Token or dish..."
-          value="${escapeHtml(laneSearchQuery[lane.id] || '')}"
-          aria-label="Search ${lane.label} orders"
-        />
-        <button
-          type="button"
-          class="kitchen-lane-search-close"
-          data-close-lane-search="${lane.id}"
-          aria-label="Close ${lane.label} search"
-          title="Clear & close search"
-        >✕</button>
-      </div>
-    `;
-  }
-  return `
-    <button
-      type="button"
-      class="kitchen-lane-search-btn"
-      data-open-lane-search="${lane.id}"
-      aria-label="Search ${lane.label} by order number or item"
-      title="Search order # or item"
-    >${SEARCH_ICON}</button>
-  `;
-}
-
-function renderDashboard() {
-  const startOfToday = getStartOfTodayMs();
-  const todaysOrders = orders.filter((o) => getOrderCreatedMs(o) >= startOfToday);
-  const todaysNetRevenue = todaysOrders
-    .filter((o) => normalizeKitchenStage(o) !== 'cancelled' && o.refundStatus !== 'refunded')
-    .reduce((sum, o) => sum + getOrderTotal(o), 0);
-
-  const grouped = {
-    incoming: [],
-    preparing: [],
-    ready: [],
-    pickedup: [],
-    cancelled: []
-  };
-
-  for (const order of orders) {
-    grouped[normalizeKitchenStage(order)].push(order);
-  }
-
-  const activeInKitchenCount = grouped.incoming.length + grouped.preparing.length;
-  const readyCount = grouped.ready.length;
-
-  const lanes = [
-    { id: 'incoming', label: 'Incoming', orders: grouped.incoming },
-    { id: 'preparing', label: 'Preparing', orders: grouped.preparing },
-    { id: 'ready', label: 'Ready for Pickup', orders: grouped.ready }
-  ];
-
-  const historyTabs = [
-    { id: 'pickedup', label: 'Picked Up', count: grouped.pickedup.length },
-    { id: 'cancelled', label: 'Rejected / Cancelled', count: grouped.cancelled.length }
-  ];
-
-  const historyOrders = grouped[activeHistoryTab] || [];
-
-  return `
-    <div class="menu-header-bar kitchen-top-bar">
-      <div>
-        <p class="eyebrow">LAKE VIEW CANTEEN · LIVE KITCHEN QUEUE</p>
-        <h1>Kitchen Order Dashboard</h1>
-      </div>
-      <div class="kitchen-live-pill">
-        <span class="status-dot"></span>
-        <span>Real-Time Sync · Live Wait ~${liveKitchenWaitMinutes}m (Approx.)</span>
-      </div>
-    </div>
-
-    <section class="kitchen-stats-grid" aria-label="Today's Live Kitchen Statistics">
-      <div class="kitchen-stat-card">
-        <div class="metric-label">Today's Orders</div>
-        <div class="kitchen-stat-val">${todaysOrders.length}</div>
-      </div>
-      <div class="kitchen-stat-card">
-        <div class="metric-label">Active in Kitchen</div>
-        <div class="kitchen-stat-val">${activeInKitchenCount}</div>
-      </div>
-      <div class="kitchen-stat-card">
-        <div class="metric-label">Ready for Pickup</div>
-        <div class="kitchen-stat-val" style="color: #047857;">${readyCount}</div>
-      </div>
-      <div class="kitchen-stat-card">
-        <div class="metric-label">Today's Net Revenue</div>
-        <div class="kitchen-stat-val">${formatMoney(todaysNetRevenue)}</div>
-      </div>
-    </section>
-
-    <section class="kitchen-lanes-grid" aria-label="Side-by-side active kitchen lanes">
-      ${lanes
-        .map((lane) => {
-          const filtered = filterLaneOrders(lane.orders, lane.id);
-          const countText = laneSearchQuery[lane.id]
-            ? `${filtered.length}/${lane.orders.length}`
-            : String(lane.orders.length);
-          return `
-          <div class="kitchen-lane" data-lane-id="${lane.id}">
-            <div class="kitchen-lane-head is-${lane.id}">
-              <div class="kitchen-lane-head-left">
-                <span>${lane.label}</span>
-                <span class="kitchen-lane-count" data-lane-count="${lane.id}">${countText}</span>
-              </div>
-              <div class="kitchen-lane-search-slot" data-lane-search-slot="${lane.id}">
-                ${renderLaneSearchSlotHtml(lane)}
-              </div>
-            </div>
-            <div class="kitchen-lane-scroll" data-lane-scroll="${lane.id}">
-              ${filtered.length === 0
-                ? `<div class="kitchen-lane-empty">${getLaneEmptyText(lane.id, lane.orders.length)}</div>`
-                : filtered.map((ord) => renderKitchenOrderCard(ord, { compact: true })).join('')}
-            </div>
-          </div>
-        `;
-        })
-        .join('')}
-    </section>
-
-    <div class="kitchen-tabs-bar" role="tablist" aria-label="Completed and cancelled orders">
-      ${historyTabs
-        .map(
-          (tab) => `
-          <button
-            type="button"
-            role="tab"
-            aria-selected="${activeHistoryTab === tab.id ? 'true' : 'false'}"
-            class="kitchen-tab-btn ${activeHistoryTab === tab.id ? 'active' : ''}"
-            data-kitchen-tab="${tab.id}"
-          >
-            <span>${tab.label}</span>
-            <span class="kitchen-tab-count">${tab.count}</span>
-          </button>
-        `
-        )
-        .join('')}
-    </div>
-
-    ${historyOrders.length === 0
-      ? `
-        <div class="empty-state">
-          <h3>No orders in "${escapeHtml((historyTabs.find((t) => t.id === activeHistoryTab) || {}).label || activeHistoryTab)}"</h3>
-          <p>Completed handovers and refunded orders will appear here.</p>
-        </div>
-      `
-      : `
-        <div class="kitchen-orders-grid">
-          ${historyOrders.map((ord) => renderKitchenOrderCard(ord, { compact: false })).join('')}
-        </div>
-      `}
-  `;
-}
-
 function updateHeaderControls() {
   const clockEl = document.getElementById('kitchen-clock');
   if (clockEl) clockEl.textContent = formatClock(Date.now());
@@ -2144,35 +2127,29 @@ function render() {
 // Event Delegation
 // ==========================================
 document.addEventListener('click', async (e) => {
-  const openSearchBtn = e.target.closest('[data-open-lane-search]');
+  const openSearchBtn = e.target.closest('[data-open-tab-search]');
   if (openSearchBtn) {
-    const laneId = openSearchBtn.dataset.openLaneSearch;
-    if (laneId && laneId in laneSearchOpen) {
-      laneSearchOpen[laneId] = true;
-      const slot = document.querySelector(`[data-lane-search-slot="${laneId}"]`);
-      if (slot) {
-        slot.innerHTML = renderLaneSearchSlotHtml({ id: laneId, label: laneId });
-      } else {
-        render();
-      }
-      const inputEl = document.getElementById(`lane-search-input-${laneId}`);
-      if (inputEl) inputEl.focus();
+    tabSearchOpen = true;
+    const slot = document.getElementById('kitchen-tab-search-slot');
+    if (slot) {
+      slot.innerHTML = renderTabSearchSlotHtml();
+    } else {
+      render();
     }
+    const inputEl = document.getElementById('kitchen-tab-search-input');
+    if (inputEl) inputEl.focus();
     return;
   }
 
-  const closeSearchBtn = e.target.closest('[data-close-lane-search]');
+  const closeSearchBtn = e.target.closest('[data-close-tab-search]');
   if (closeSearchBtn) {
-    const laneId = closeSearchBtn.dataset.closeLaneSearch;
-    if (laneId && laneId in laneSearchOpen) {
-      laneSearchOpen[laneId] = false;
-      laneSearchQuery[laneId] = '';
-      const slot = document.querySelector(`[data-lane-search-slot="${laneId}"]`);
-      if (slot) {
-        slot.innerHTML = renderLaneSearchSlotHtml({ id: laneId, label: laneId });
-      }
-      updateSingleLaneCards(laneId);
+    tabSearchOpen = false;
+    tabSearchQuery = '';
+    const slot = document.getElementById('kitchen-tab-search-slot');
+    if (slot) {
+      slot.innerHTML = renderTabSearchSlotHtml();
     }
+    updateActiveTabOrdersGrid();
     return;
   }
 
@@ -2182,14 +2159,14 @@ document.addEventListener('click', async (e) => {
     if (orderId) {
       if (expandedPrepOrderIds.has(orderId)) expandedPrepOrderIds.delete(orderId);
       else expandedPrepOrderIds.add(orderId);
-      updateSingleLaneCards('preparing');
+      updateActiveTabOrdersGrid();
     }
     return;
   }
 
   const tabBtn = e.target.closest('[data-kitchen-tab]');
   if (tabBtn) {
-    activeHistoryTab = tabBtn.dataset.kitchenTab || 'pickedup';
+    activeTab = tabBtn.dataset.kitchenTab || 'incoming';
     render();
     return;
   }
@@ -2434,10 +2411,9 @@ document.addEventListener('click', async (e) => {
 });
 
 document.addEventListener('input', (e) => {
-  const laneSearchLaneId = e.target.dataset && e.target.dataset.laneSearchInput;
-  if (laneSearchLaneId && laneSearchLaneId in laneSearchQuery) {
-    laneSearchQuery[laneSearchLaneId] = e.target.value;
-    updateSingleLaneCards(laneSearchLaneId);
+  if (e.target.id === 'kitchen-tab-search-input') {
+    tabSearchQuery = e.target.value;
+    updateActiveTabOrdersGrid();
     return;
   }
   if (e.target.id === 'kitchen-pin-input') {
