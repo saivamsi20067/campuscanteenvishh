@@ -14,7 +14,7 @@
     href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;700;800&text=%E2%82%B9&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=2.0.25" />
+  <link rel="stylesheet" href="./styles.css?v=2.0.27" />
 </head>
 <body class="kitchen-page">
   <!-- Warm Cream-to-Sunset-Apricot Glassmorphism Background -->
@@ -59,6 +59,15 @@
           </button>
           <button type="button" id="kitchen-test-alert-btn" class="btn btn-ghost btn-sm hidden">
             Test Loud Alert
+          </button>
+          <button type="button" id="kitchen-menu-ctrl-btn" class="btn btn-secondary btn-sm hidden">
+            Menu Stock
+          </button>
+          <button type="button" id="kitchen-complaints-btn" class="btn btn-secondary btn-sm hidden">
+            Complaints
+          </button>
+          <button type="button" id="kitchen-bugs-btn" class="btn btn-secondary btn-sm hidden">
+            Bug Reports
           </button>
           <button type="button" id="kitchen-always-on-cam-btn" class="btn btn-secondary btn-sm hidden" aria-pressed="false">
             Always-On Camera: OFF
@@ -107,9 +116,24 @@
     <div class="modal-card qr-modal-card" id="kitchen-qr-content"></div>
   </div>
 
+  <!-- Menu Item Availability / Stock Modal -->
+  <div id="kitchen-menu-backdrop" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="kitchen-menu-title">
+    <div class="modal-card kitchen-menu-modal-card" id="kitchen-menu-content"></div>
+  </div>
+
+  <!-- User Complaints Modal -->
+  <div id="kitchen-complaints-backdrop" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="kitchen-complaints-title">
+    <div class="modal-card kitchen-menu-modal-card" id="kitchen-complaints-content"></div>
+  </div>
+
+  <!-- Bug Reports Modal -->
+  <div id="kitchen-bugs-backdrop" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="kitchen-bugs-title">
+    <div class="modal-card kitchen-menu-modal-card" id="kitchen-bugs-content"></div>
+  </div>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-  <script type="module" src="./kitchen.js?v=2.0.25"></script>
+  <script type="module" src="./kitchen.js?v=2.0.27"></script>
 </body>
 </html>

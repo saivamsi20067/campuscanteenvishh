@@ -4364,3 +4364,273 @@ h1, h2, h3, h4 {
     width: 100%;
   }
 }
+
+/* Kitchen Menu Stock / Pause / Out-of-Stock / Available-From Styles */
+.kitchen-menu-modal-card {
+  max-width: 780px;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.kitchen-menu-modal-head {
+  padding: 20px 24px 14px;
+  border-bottom: 1px solid var(--glass-border);
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.kitchen-menu-modal-tools {
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid rgba(28, 25, 23, 0.06);
+  background: rgba(255, 255, 255, 0.45);
+}
+
+.kitchen-menu-list {
+  padding: 14px 24px 22px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kitchen-menu-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid var(--glass-border);
+}
+
+.kitchen-menu-row.is-unavailable {
+  background: rgba(254, 242, 242, 0.72);
+  border-color: rgba(220, 38, 38, 0.28);
+}
+
+.kitchen-menu-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.kitchen-menu-dish-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.kitchen-menu-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid rgba(28, 25, 23, 0.08);
+}
+
+.kitchen-menu-dish-title {
+  font-size: 15px;
+  font-weight: 800;
+  color: #1B120E;
+}
+
+.kitchen-menu-dish-meta {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.kitchen-menu-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kitchen-avail-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.kitchen-avail-pill.is-available {
+  background: rgba(209, 250, 229, 0.9);
+  color: #065f46;
+}
+
+.kitchen-avail-pill.is-paused {
+  background: rgba(254, 243, 199, 0.95);
+  color: #92400e;
+  border: 1px solid rgba(217, 119, 6, 0.35);
+}
+
+.kitchen-avail-pill.is-out-of-stock {
+  background: #FEE2E2;
+  color: #DC2626;
+  border: 1px solid rgba(220, 38, 38, 0.35);
+}
+
+.kitchen-avail-pill.is-available-from {
+  background: rgba(224, 242, 254, 0.95);
+  color: #0369a1;
+  border: 1px solid rgba(2, 132, 199, 0.35);
+}
+
+.kitchen-avail-time-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.kitchen-avail-time-input {
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(57, 46, 42, 0.25);
+  background: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* Student Menu Unavailable Card States */
+.dish-card.is-unavailable {
+  opacity: 0.9;
+}
+
+.dish-card.is-unavailable .dish-media img {
+  filter: grayscale(42%) brightness(0.84);
+}
+
+.dish-media-avail-badge {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 3;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+
+.dish-media-avail-badge.is-paused {
+  background: #FEF3C7;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+}
+
+.dish-media-avail-badge.is-out-of-stock {
+  background: #FEE2E2;
+  color: #DC2626;
+  border: 1px solid #DC2626;
+}
+
+.dish-media-avail-badge.is-available-from {
+  background: #E0F2FE;
+  color: #0369a1;
+  border: 1px solid #0284c7;
+}
+
+.dish-avail-inline-note {
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.dish-avail-inline-note.is-paused {
+  background: rgba(254, 243, 199, 0.9);
+  color: #92400e;
+}
+
+.dish-avail-inline-note.is-out-of-stock {
+  background: rgba(254, 226, 226, 0.9);
+  color: #b91c1c;
+}
+
+.dish-avail-inline-note.is-available-from {
+  background: rgba(224, 242, 254, 0.92);
+  color: #0369a1;
+}
+
+.tray-unavail-banner {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: #FEE2E2;
+  border: 1px solid rgba(220, 38, 38, 0.38);
+  color: #991B1B;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.footer-bug-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.kitchen-ticket-card {
+  padding: 13px 15px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid var(--glass-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kitchen-ticket-card.is-resolved {
+  opacity: 0.78;
+  background: rgba(240, 253, 244, 0.65);
+}
+
+.kitchen-ticket-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.kitchen-ticket-msg {
+  font-size: 13.5px;
+  color: #1B120E;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: rgba(255, 255, 255, 0.65);
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(28, 25, 23, 0.07);
+}
+
+.kitchen-ticket-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-muted);
+}

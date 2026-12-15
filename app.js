@@ -205,6 +205,9 @@ let activeDishModalId = null;
 let activeQrOrderId = null;
 let activeInfoTopic = null;
 let contactTicketId = '';
+let bugTicketId = '';
+let isSubmittingSupport = false;
+let supportSubmitError = '';
 let isProcessingPayment = false;
 let shouldAnimateView = true;
 let authError = '';
@@ -233,6 +236,8 @@ let unsubscribeOrders = null;
 let unsubscribeUserSession = null;
 let unsubscribeUserProfile = null;
 let unsubscribeKitchenSettings = null;
+let unsubscribeMenuAvailability = null;
+let menuAvailabilityMap = {};
 let liveKitchenApproxWait = null;
 const highlightedPrepOrderIds = new Set();
 const lastKnownPrepUpdates = new Map();
@@ -535,6 +540,67 @@ function subscribeToKitchenSettings() {
       console.warn('Kitchen settings listener warning:', err && err.message ? err.message : err);
     }
   );
+}
+
+function subscribeToMenuAvailability() {
+  if (!isFirebaseConfigured() || !db) return;
+  if (unsubscribeMenuAvailability) {
+    unsubscribeMenuAvailability();
+    unsubscribeMenuAvailability = null;
+  }
+  unsubscribeMenuAvailability = onSnapshot(
+    doc(db, 'kitchenSettings', 'menuAvailability'),
+    (snapshot) => {
+      const data = snapshot.exists() ? snapshot.data() || {} : {};
+      menuAvailabilityMap = data.items && typeof data.items === 'object' ? data.items : {};
+      if (state.view === 'menu') renderMain();
+      if (activeDishModalId) openDishModal(activeDishModalId);
+      if (trayOpen) renderTray();
+    },
+    (err) => {
+      console.warn('Menu availability listener warning:', err && err.message ? err.message : err);
+    }
+  );
+}
+
+function getDishAvailability(dishId) {
+  const entry = menuAvailabilityMap && menuAvailabilityMap[dishId];
+  if (!entry || typeof entry !== 'object') {
+    return { status: 'available', isBookable: true, availableFrom: '', badgeLabel: '', badgeClass: '' };
+  }
+  const status = String(entry.status || 'available');
+  const availableFrom = String(entry.availableFrom || '').trim();
+  if (status === 'paused') {
+    return {
+      status: 'paused',
+      isBookable: false,
+      availableFrom,
+      badgeLabel: 'Booking Paused',
+      badgeClass: 'is-paused'
+    };
+  }
+  if (status === 'out_of_stock') {
+    return {
+      status: 'out_of_stock',
+      isBookable: false,
+      availableFrom,
+      badgeLabel: 'Out of Stock',
+      badgeClass: 'is-out-of-stock'
+    };
+  }
+  if (status === 'available_from') {
+    const label = availableFrom
+      ? `Will be available from ${availableFrom}`
+      : 'Will be available shortly';
+    return {
+      status: 'available_from',
+      isBookable: false,
+      availableFrom,
+      badgeLabel: label,
+      badgeClass: 'is-available-from'
+    };
+  }
+  return { status: 'available', isBookable: true, availableFrom: '', badgeLabel: '', badgeClass: '' };
 }
 
 function mergeWalletHistoryEntries(uid, walletHistoryArr) {
@@ -1133,6 +1199,14 @@ function navigate(view) {
 }
 
 function updateCart(dishId, delta) {
+  if (delta > 0) {
+    const avail = getDishAvailability(dishId);
+    if (!avail.isBookable) {
+      const dish = DISHES.find((d) => d.id === dishId);
+      showToast(`${dish ? dish.name : 'This item'}: ${avail.badgeLabel}`);
+      return;
+    }
+  }
   const next = (state.cart[dishId] || 0) + delta;
   if (next <= 0) {
     delete state.cart[dishId];
@@ -1423,6 +1497,7 @@ function renderWelcomeView() {
             <li><button type="button" class="details-action-link" data-info-modal="about">About</button></li>
             <li><button type="button" class="details-action-link" data-scroll-features="true">Features</button></li>
             <li><button type="button" class="details-action-link" data-info-modal="contact">Contact</button></li>
+            <li><button type="button" class="details-action-link" data-info-modal="bug">Report a Bug</button></li>
           </ul>
         </div>
 
@@ -1571,8 +1646,9 @@ function renderMenuView() {
           const qty = state.cart[dish.id] || 0;
           const matchedAllergens = dish.allergens.filter((a) => state.avoidAllergens.includes(a));
           const isFlagged = matchedAllergens.length > 0;
+          const avail = getDishAvailability(dish.id);
           return `
-                  <article class="dish-card ${isFlagged ? 'allergen-flagged' : ''}" style="background: ${dish.gradient}">
+                  <article class="dish-card ${isFlagged ? 'allergen-flagged' : ''} ${!avail.isBookable ? 'is-unavailable' : ''}" style="background: ${dish.gradient}">
                     <div>
                       <div class="dish-media" data-open-dish="${dish.id}">
                         <img src="${dish.image}" alt="${dish.name}" loading="lazy" />
@@ -1581,6 +1657,10 @@ function renderMenuView() {
                           <span class="diet-badge">${getDishDietLogo(dish)}<span>${dish.dietary[0]}</span></span>
                           <span class="price-tag">${formatMoney(dish.price)}</span>
                         </div>
+                        ${!avail.isBookable
+              ? `<span class="dish-media-avail-badge ${avail.badgeClass}">${avail.badgeLabel}</span>`
+              : ''
+            }
                       </div>
                     </div>
 
@@ -1590,6 +1670,11 @@ function renderMenuView() {
                         <h3 class="dish-title">${dish.name}</h3>
                         <p class="dish-desc">${dish.description}</p>
                       </div>
+
+                      ${!avail.isBookable
+              ? `<div class="dish-avail-inline-note ${avail.badgeClass}">${avail.badgeLabel}</div>`
+              : ''
+            }
 
                       <div class="dish-timing-row">
                         <span class="timing-chip">${ICONS.clock}<span>Wait: ${dish.waitMinutes} min</span></span>
@@ -1615,9 +1700,11 @@ function renderMenuView() {
 
                       <div class="dish-footer">
                         <button class="details-link" data-open-dish="${dish.id}">Ingredients & Allergens</button>
-                        ${qty === 0
-              ? `<button class="btn btn-primary btn-sm" data-add-dish="${dish.id}">+ Add</button>`
-              : `<div class="qty-stepper">
+                        ${!avail.isBookable
+              ? `<button class="btn btn-secondary btn-sm" disabled>${avail.status === 'out_of_stock' ? 'Out of Stock' : avail.status === 'paused' ? 'Paused' : 'Unavailable'}</button>`
+              : qty === 0
+                ? `<button class="btn btn-primary btn-sm" data-add-dish="${dish.id}">+ Add</button>`
+                : `<div class="qty-stepper">
                                 <button class="qty-btn" data-dec-dish="${dish.id}" aria-label="Decrease quantity">−</button>
                                 <span class="qty-val">${qty}</span>
                                 <button class="qty-btn" data-inc-dish="${dish.id}" aria-label="Increase quantity">+</button>
@@ -2378,6 +2465,8 @@ function renderTray() {
   }
 
   const subtotal = items.reduce((sum, item) => sum + item.price * item.qty, 0);
+  const unavailableInTray = items.filter((item) => !getDishAvailability(item.id).isBookable);
+  const hasUnavailableTrayItems = unavailableInTray.length > 0;
   const isLoggedIn = Boolean(state.user && (!isFirebaseConfigured() || isUserAuthenticated()));
   const activePayMethod = state.paymentMethod === 'wallet' ? 'wallet' : 'razorpay';
   const insufficientWallet = activePayMethod === 'wallet' && isLoggedIn && state.user.balance < subtotal;
@@ -2411,27 +2500,34 @@ function renderTray() {
   }
 
   body.innerHTML = `
+    ${hasUnavailableTrayItems
+      ? `<div class="tray-unavail-banner">Some items in your tray are unavailable right now (${unavailableInTray.map((i) => `${i.name}: ${getDishAvailability(i.id).badgeLabel}`).join(' · ')}). Remove them to proceed.</div>`
+      : ''
+    }
     <div style="display: flex; flex-direction: column; gap: 10px;">
       ${items
       .map(
-        (item) => `
+        (item) => {
+          const itemAvail = getDishAvailability(item.id);
+          return `
         <div class="tray-item">
           <div class="tray-item-left">
             <img class="tray-item-thumb" src="${item.image}" alt="${item.name}" />
             <div>
               <div style="font-weight: 600; font-size: 14px;">${item.name}</div>
-              <div style="font-size: 12px; color: var(--ink-muted);">
-                ${formatMoney(item.price)} · ${item.waitMinutes} min wait
+              <div style="font-size: 12px; color: ${!itemAvail.isBookable ? '#DC2626' : 'var(--ink-muted)'};">
+                ${!itemAvail.isBookable ? itemAvail.badgeLabel : `${formatMoney(item.price)} · ${item.waitMinutes} min wait`}
               </div>
             </div>
           </div>
           <div class="qty-stepper">
             <button class="qty-btn" data-dec-dish="${item.id}">−</button>
             <span class="qty-val">${item.qty}</span>
-            <button class="qty-btn" data-inc-dish="${item.id}">+</button>
+            <button class="qty-btn" data-inc-dish="${item.id}" ${!itemAvail.isBookable ? 'disabled' : ''}>+</button>
           </div>
         </div>
-      `
+      `;
+        }
       )
       .join('')}
     </div>
@@ -2477,8 +2573,10 @@ function renderTray() {
 
     ${isLoggedIn
       ? `
-          <button id="place-prepaid-order-btn" class="btn btn-primary btn-lg" ${insufficientWallet || isProcessingPayment ? 'disabled' : ''}>
-            ${isProcessingPayment
+          <button id="place-prepaid-order-btn" class="btn btn-primary btn-lg" ${insufficientWallet || isProcessingPayment || hasUnavailableTrayItems ? 'disabled' : ''}>
+            ${hasUnavailableTrayItems
+        ? 'Remove Unavailable Items'
+        : isProcessingPayment
         ? activePayMethod === 'wallet'
           ? 'Processing Campus Wallet...'
           : 'Opening Razorpay...'
@@ -2505,6 +2603,7 @@ function openDishModal(dishId) {
   const backdrop = document.getElementById('dish-modal-backdrop');
   const content = document.getElementById('dish-modal-content');
   const qty = state.cart[dish.id] || 0;
+  const avail = getDishAvailability(dish.id);
 
   content.innerHTML = `
     <div class="modal-hero" style="background: ${dish.gradient}">
@@ -2545,9 +2644,11 @@ function openDishModal(dishId) {
         </div>
       </div>
 
+      ${!avail.isBookable ? `<div class="dish-avail-inline-note ${avail.badgeClass}" style="margin-bottom: 10px;">${avail.badgeLabel}</div>` : ''}
+
       <div style="display: flex; justify-content: flex-end; gap: 10px; padding-top: 4px;">
-        <button id="modal-add-btn" class="btn btn-primary">
-          ${qty > 0 ? `Add Another (${qty} in tray)` : `Add to Prepaid Tray · ${formatMoney(dish.price)}`}
+        <button id="modal-add-btn" class="btn btn-primary" ${!avail.isBookable ? 'disabled' : ''}>
+          ${!avail.isBookable ? avail.badgeLabel : qty > 0 ? `Add Another (${qty} in tray)` : `Add to Prepaid Tray · ${formatMoney(dish.price)}`}
         </button>
       </div>
     </div>
@@ -2660,11 +2761,16 @@ function openInfoModal(topic) {
           <button id="close-info-modal-btn" class="icon-btn" aria-label="Close modal">✕</button>
         </div>
 
+        ${supportSubmitError
+        ? `<div class="auth-alert error" role="alert"><span>${supportSubmitError}</span></div>`
+        : ''
+      }
+
         ${contactTicketId
         ? `
               <div class="auth-alert info">
-                <strong>Inquiry Submitted (${contactTicketId})</strong>
-                <span>Our Lake View canteen desk will follow up via email or at Counter A shortly.</span>
+                <strong>Complaint / Inquiry Submitted (${contactTicketId})</strong>
+                <span>Sent directly to the Canteen Kitchen Portal. Our staff desk will review and follow up shortly.</span>
               </div>
             `
         : ''
@@ -2686,6 +2792,7 @@ function openInfoModal(topic) {
             <label for="contact-topic">Topic</label>
             <select id="contact-topic" class="text-input">
               <option>Order & Pickup Support</option>
+              <option>Food Quality / Missing Item</option>
               <option>Allergen & Ingredients Query</option>
               <option>UPI / Wallet Refund Help</option>
               <option>Bulk Event / Department Order</option>
@@ -2698,8 +2805,76 @@ function openInfoModal(topic) {
           </div>
 
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
-            <span style="font-size: 12px; color: var(--ink-muted);">Direct: example@vishnu.edu.in · +91 xxxxx xxxxx</span>
-            <button type="submit" class="btn btn-primary">Send Message</button>
+            <button type="button" class="auth-link" data-info-modal="bug">Found a technical issue? Report a Bug →</button>
+            <button type="submit" id="contact-submit-btn" class="btn btn-primary" ${isSubmittingSupport ? 'disabled' : ''}>
+              ${isSubmittingSupport ? 'Sending...' : 'Send Message'}
+            </button>
+          </div>
+        </form>
+      </div>
+    `;
+  } else if (topic === 'bug') {
+    const preName = state.user ? state.user.name : '';
+    const preEmail = state.user ? state.user.email : '';
+    content.innerHTML = `
+      <div style="padding: 24px;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px;">
+          <div>
+            <p class="eyebrow">APP DIAGNOSTICS · CAMPUS CANTEEN</p>
+            <h2 id="info-modal-title" style="font-size: 22px;">Report a Bug</h2>
+          </div>
+          <button id="close-info-modal-btn" class="icon-btn" aria-label="Close modal">✕</button>
+        </div>
+
+        ${supportSubmitError
+        ? `<div class="auth-alert error" role="alert"><span>${supportSubmitError}</span></div>`
+        : ''
+      }
+
+        ${bugTicketId
+        ? `
+              <div class="auth-alert info">
+                <strong>Bug Report Logged (${bugTicketId})</strong>
+                <span>Thank you! Your report is visible to the Kitchen &amp; Technical Portal team.</span>
+              </div>
+            `
+        : ''
+      }
+
+        <form id="bug-report-form">
+          <div class="card-grid-2" style="margin-bottom: 12px;">
+            <div class="field-group" style="margin-bottom: 0;">
+              <label for="bug-name">Your Name</label>
+              <input id="bug-name" class="text-input" type="text" value="${preName.replace(/"/g, '&quot;')}" placeholder="Your full name" required />
+            </div>
+            <div class="field-group" style="margin-bottom: 0;">
+              <label for="bug-email">Campus Email / ID</label>
+              <input id="bug-email" class="text-input" type="text" value="${preEmail.replace(/"/g, '&quot;')}" placeholder="name@vishnu.edu.in" required />
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label for="bug-category">Where did it happen?</label>
+            <select id="bug-category" class="text-input">
+              <option>Payment / Razorpay Checkout</option>
+              <option>Campus Wallet & Refunds</option>
+              <option>Pickup QR & Live Order Status</option>
+              <option>Login / Signup / OTP Email</option>
+              <option>Menu / Cart / UI Display</option>
+              <option>Other Technical Issue</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label for="bug-description">Describe the bug</label>
+            <textarea id="bug-description" class="text-input" rows="3" placeholder="Explain what happened and any steps to reproduce it..." required></textarea>
+          </div>
+
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+            <span style="font-size: 12px; color: var(--ink-muted);">View: ${state.view} · ${getDeviceLabel()}</span>
+            <button type="submit" id="bug-submit-btn" class="btn btn-primary" ${isSubmittingSupport ? 'disabled' : ''}>
+              ${isSubmittingSupport ? 'Submitting...' : 'Submit Bug Report'}
+            </button>
           </div>
         </form>
       </div>
@@ -2713,6 +2888,9 @@ function openInfoModal(topic) {
 function closeInfoModal() {
   activeInfoTopic = null;
   contactTicketId = '';
+  bugTicketId = '';
+  supportSubmitError = '';
+  isSubmittingSupport = false;
   const backdrop = document.getElementById('info-modal-backdrop');
   backdrop.classList.remove('is-open');
   backdrop.setAttribute('aria-hidden', 'true');
@@ -3080,6 +3258,12 @@ async function launchRazorpayCheckout({
 async function placePrepaidOrder() {
   const items = getCartItems();
   if (!items.length || isProcessingPayment) return;
+  const blocked = items.find((item) => !getDishAvailability(item.id).isBookable);
+  if (blocked) {
+    showToast(`${blocked.name}: ${getDishAvailability(blocked.id).badgeLabel}. Remove it from tray first.`);
+    if (trayOpen) renderTray();
+    return;
+  }
   if (!state.user || (isFirebaseConfigured() && !isUserAuthenticated())) {
     showToast('Please log in to pay and schedule your order.');
     closeTray();
@@ -3926,9 +4110,82 @@ document.addEventListener('submit', async (e) => {
     }
   } else if (e.target.id === 'contact-inquiry-form') {
     e.preventDefault();
-    contactTicketId = `INQ-${Math.floor(100 + Math.random() * 899)}`;
-    openInfoModal('contact');
-    showToast(`Inquiry ${contactTicketId} sent to Lake View Canteen!`);
+    if (isSubmittingSupport) return;
+    isSubmittingSupport = true;
+    supportSubmitError = '';
+    const submitBtn = document.getElementById('contact-submit-btn');
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Sending...';
+    }
+    try {
+      const name = String(document.getElementById('contact-name')?.value || '').trim().slice(0, 100);
+      const email = String(document.getElementById('contact-email')?.value || '').trim().slice(0, 120);
+      const topic = String(document.getElementById('contact-topic')?.value || 'Order & Pickup Support').trim().slice(0, 100);
+      const message = String(document.getElementById('contact-message')?.value || '').trim().slice(0, 1500);
+      const ticketId = `INQ-${Math.floor(1000 + Math.random() * 8999)}`;
+      if (isFirebaseConfigured() && db) {
+        await setDoc(doc(db, 'complaints', ticketId), {
+          id: ticketId,
+          name,
+          email,
+          topic,
+          message,
+          status: 'Open',
+          uid: getActiveUserUid() || null,
+          createdAt: Date.now(),
+          resolvedAt: null
+        });
+      }
+      contactTicketId = ticketId;
+      showToast(`Complaint ${ticketId} sent to Canteen Portal!`);
+    } catch (err) {
+      console.error('Failed to submit complaint:', err);
+      supportSubmitError = formatFirebaseError(err, 'Could not submit inquiry right now. Please try again.');
+    } finally {
+      isSubmittingSupport = false;
+      openInfoModal('contact');
+    }
+  } else if (e.target.id === 'bug-report-form') {
+    e.preventDefault();
+    if (isSubmittingSupport) return;
+    isSubmittingSupport = true;
+    supportSubmitError = '';
+    const submitBtn = document.getElementById('bug-submit-btn');
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Submitting...';
+    }
+    try {
+      const name = String(document.getElementById('bug-name')?.value || '').trim().slice(0, 100);
+      const email = String(document.getElementById('bug-email')?.value || '').trim().slice(0, 120);
+      const category = String(document.getElementById('bug-category')?.value || 'Other Technical Issue').trim().slice(0, 100);
+      const description = String(document.getElementById('bug-description')?.value || '').trim().slice(0, 2000);
+      const bugId = `BUG-${Math.floor(1000 + Math.random() * 8999)}`;
+      if (isFirebaseConfigured() && db) {
+        await setDoc(doc(db, 'bug_reports', bugId), {
+          id: bugId,
+          name,
+          email,
+          category,
+          page: String(state.view || 'welcome').slice(0, 80),
+          device: getDeviceLabel().slice(0, 120),
+          description,
+          status: 'Open',
+          uid: getActiveUserUid() || null,
+          createdAt: Date.now(),
+          resolvedAt: null
+        });
+      }
+      bugTicketId = bugId;
+      showToast(`Bug report ${bugId} submitted!`);
+    } catch (err) {
+      console.error('Failed to submit bug report:', err);
+      supportSubmitError = formatFirebaseError(err, 'Could not submit bug report right now. Please try again.');
+    } finally {
+      isSubmittingSupport = false;
+      openInfoModal('bug');
+    }
   }
 });
 
@@ -3988,6 +4245,7 @@ setInterval(() => {
 
 render();
 subscribeToKitchenSettings();
+subscribeToMenuAvailability();
 if (document.fonts && document.fonts.ready) {
   document.fonts.ready.then(updateNavGlider);
 }

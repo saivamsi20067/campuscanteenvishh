@@ -20,6 +20,7 @@ import {
   serverTimestamp
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 import { firebaseConfig, isFirebaseConfigured } from './firebase-config.js';
+import { DISHES } from './data.js';
 
 const KITCHEN_APP_NAME = 'kitchenStaffPortal';
 const VERCEL_API_BASE = 'https://campuscanteenvishh.vercel.app';
@@ -60,6 +61,23 @@ const draftPrepMinutesByOrder = new Map();
 const expandedPrepOrderIds = new Set();
 let tabSearchOpen = false;
 let tabSearchQuery = '';
+let menuAvailability = {};
+let unsubscribeMenuAvailability = null;
+let isMenuStockModalOpen = false;
+let menuStockSearchQuery = '';
+const menuSavingDishIds = new Set();
+const draftAvailableFromByDish = new Map();
+
+// User Complaints & Bug Reports State
+let complaintsList = [];
+let bugReportsList = [];
+let unsubscribeComplaints = null;
+let unsubscribeBugReports = null;
+let isComplaintsModalOpen = false;
+let isBugsModalOpen = false;
+let complaintsFilter = 'Open';
+let bugsFilter = 'Open';
+const ticketUpdatingIds = new Set();
 
 // New Order Ringing Alert Modal State
 let activeAlertOrderId = null;
@@ -545,6 +563,490 @@ async function updateLiveKitchenWait(nextMinutes) {
     console.error('Failed to update live kitchen wait:', err);
     showToast(err && err.message ? err.message : 'Unable to save live kitchen wait.');
   }
+}
+
+// ==========================================
+// Menu Item Stock / Pause / Available-From Sync
+// ==========================================
+function subscribeToMenuAvailability() {
+  if (!kitchenDb) return;
+  if (unsubscribeMenuAvailability) {
+    unsubscribeMenuAvailability();
+    unsubscribeMenuAvailability = null;
+  }
+  unsubscribeMenuAvailability = onSnapshot(
+    doc(kitchenDb, 'kitchenSettings', 'menuAvailability'),
+    (snap) => {
+      const data = snap.exists() ? snap.data() || {} : {};
+      menuAvailability = data.items && typeof data.items === 'object' ? data.items : {};
+      updateHeaderControls();
+      if (isMenuStockModalOpen) renderMenuStockModal();
+    },
+    (err) => {
+      console.warn('menuAvailability listener warning:', err && err.message ? err.message : err);
+    }
+  );
+}
+
+function getKitchenDishAvailability(dishId) {
+  const entry = menuAvailability && menuAvailability[dishId];
+  if (!entry || typeof entry !== 'object') {
+    return { status: 'available', availableFrom: '', label: 'Available', cssClass: 'is-available' };
+  }
+  const status = String(entry.status || 'available');
+  const availableFrom = String(entry.availableFrom || '').trim();
+  if (status === 'paused') {
+    return { status: 'paused', availableFrom, label: 'Booking Paused', cssClass: 'is-paused' };
+  }
+  if (status === 'out_of_stock') {
+    return { status: 'out_of_stock', availableFrom, label: 'Out of Stock', cssClass: 'is-out-of-stock' };
+  }
+  if (status === 'available_from') {
+    return {
+      status: 'available_from',
+      availableFrom,
+      label: availableFrom ? `Available from ${availableFrom}` : 'Available Later',
+      cssClass: 'is-available-from'
+    };
+  }
+  return { status: 'available', availableFrom: '', label: 'Available', cssClass: 'is-available' };
+}
+
+function formatTimeInputToClock(rawTime) {
+  const txt = String(rawTime || '').trim();
+  if (!txt) return '';
+  if (/^\d{1,2}:\d{2}$/.test(txt)) {
+    const [hStr, mStr] = txt.split(':');
+    const h = Number(hStr);
+    const m = Number(mStr);
+    if (Number.isFinite(h) && Number.isFinite(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      const period = h >= 12 ? 'PM' : 'AM';
+      const h12 = h % 12 === 0 ? 12 : h % 12;
+      return `${h12}:${String(m).padStart(2, '0')} ${period}`;
+    }
+  }
+  return txt;
+}
+
+function getDefaultTimeValueForDish(dishId) {
+  if (draftAvailableFromByDish.has(dishId)) return draftAvailableFromByDish.get(dishId);
+  const d = new Date(Date.now() + 30 * 60000);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+async function updateDishMenuStatus(dishId, { status, availableFrom = '' }) {
+  if (!kitchenDb || !isUnlocked || !dishId || menuSavingDishIds.has(dishId)) return;
+  menuSavingDishIds.add(dishId);
+  if (isMenuStockModalOpen) renderMenuStockModal();
+
+  try {
+    const nextItems = { ...(menuAvailability || {}) };
+    if (status === 'available') {
+      delete nextItems[dishId];
+    } else {
+      nextItems[dishId] = {
+        status,
+        availableFrom: status === 'available_from' ? formatTimeInputToClock(availableFrom) : '',
+        updatedAt: Date.now()
+      };
+    }
+
+    await setDoc(doc(kitchenDb, 'kitchenSettings', 'menuAvailability'), {
+      items: nextItems,
+      updatedAt: Date.now(),
+      updatedBy: 'Staff'
+    });
+    menuAvailability = nextItems;
+    const dish = DISHES.find((d) => d.id === dishId);
+    const label = getKitchenDishAvailability(dishId).label;
+    showToast(`${dish ? dish.name : dishId}: ${label}`);
+  } catch (err) {
+    console.error('Failed to update menu availability:', err);
+    showToast(err && err.message ? err.message : 'Unable to update item availability.');
+  } finally {
+    menuSavingDishIds.delete(dishId);
+    updateHeaderControls();
+    if (isMenuStockModalOpen) renderMenuStockModal();
+  }
+}
+
+async function resetAllDishAvailability() {
+  if (!kitchenDb || !isUnlocked || menuSavingDishIds.has('__all__')) return;
+  menuSavingDishIds.add('__all__');
+  if (isMenuStockModalOpen) renderMenuStockModal();
+
+  try {
+    await setDoc(doc(kitchenDb, 'kitchenSettings', 'menuAvailability'), {
+      items: {},
+      updatedAt: Date.now(),
+      updatedBy: 'Staff'
+    });
+    menuAvailability = {};
+    showToast('All menu items set to Available!');
+  } catch (err) {
+    console.error('Failed to reset menu availability:', err);
+    showToast(err && err.message ? err.message : 'Unable to reset menu stock.');
+  } finally {
+    menuSavingDishIds.delete('__all__');
+    updateHeaderControls();
+    if (isMenuStockModalOpen) renderMenuStockModal();
+  }
+}
+
+function renderMenuDishRowsHtml() {
+  const q = String(menuStockSearchQuery || '').trim().toLowerCase();
+  const filteredDishes = DISHES.filter(
+    (d) =>
+      !q ||
+      d.name.toLowerCase().includes(q) ||
+      d.category.toLowerCase().includes(q)
+  );
+  if (!filteredDishes.length) {
+    return `<div class="empty-state"><h3>No matching menu items</h3><p>Try another dish name.</p></div>`;
+  }
+  return filteredDishes
+    .map((dish) => {
+      const avail = getKitchenDishAvailability(dish.id);
+      const isBusy = menuSavingDishIds.has(dish.id) || menuSavingDishIds.has('__all__');
+      const timeVal = getDefaultTimeValueForDish(dish.id);
+      const isUnavailable = avail.status !== 'available';
+      return `
+        <div class="kitchen-menu-row ${isUnavailable ? 'is-unavailable' : ''}">
+          <div class="kitchen-menu-row-top">
+            <div class="kitchen-menu-dish-info">
+              <img class="kitchen-menu-thumb" src="${escapeHtml(dish.image)}" alt="${escapeHtml(dish.name)}" />
+              <div>
+                <div class="kitchen-menu-dish-title">${escapeHtml(dish.name)}</div>
+                <div class="kitchen-menu-dish-meta">${escapeHtml(dish.category)} · ${formatMoney(dish.price)}</div>
+              </div>
+            </div>
+            <span class="kitchen-avail-pill ${avail.cssClass}">${escapeHtml(avail.label)}</span>
+          </div>
+          <div class="kitchen-menu-actions">
+            <button
+              type="button"
+              class="kitchen-shortcut-btn ${avail.status === 'available' ? 'is-espresso' : 'is-subtle'}"
+              data-dish-status="available"
+              data-dish-id="${escapeHtml(dish.id)}"
+              ${isBusy ? 'disabled' : ''}
+            >Available</button>
+            <button
+              type="button"
+              class="kitchen-shortcut-btn ${avail.status === 'paused' ? 'is-espresso' : 'is-subtle'}"
+              data-dish-status="paused"
+              data-dish-id="${escapeHtml(dish.id)}"
+              ${isBusy ? 'disabled' : ''}
+            >Pause Booking</button>
+            <button
+              type="button"
+              class="kitchen-shortcut-btn ${avail.status === 'out_of_stock' ? 'is-danger' : 'is-subtle'}"
+              data-dish-status="out_of_stock"
+              data-dish-id="${escapeHtml(dish.id)}"
+              ${isBusy ? 'disabled' : ''}
+            >Out of Stock</button>
+            <div class="kitchen-avail-time-group">
+              <input
+                type="time"
+                id="dish-avail-time-${escapeHtml(dish.id)}"
+                class="kitchen-avail-time-input"
+                data-dish-avail-time="${escapeHtml(dish.id)}"
+                value="${escapeHtml(timeVal)}"
+                aria-label="Will be available from time for ${escapeHtml(dish.name)}"
+                ${isBusy ? 'disabled' : ''}
+              />
+              <button
+                type="button"
+                class="kitchen-shortcut-btn ${avail.status === 'available_from' ? 'is-espresso' : 'is-subtle'}"
+                data-dish-status="available_from"
+                data-dish-id="${escapeHtml(dish.id)}"
+                ${isBusy ? 'disabled' : ''}
+              >Available From</button>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function renderMenuStockModal() {
+  const backdrop = document.getElementById('kitchen-menu-backdrop');
+  const content = document.getElementById('kitchen-menu-content');
+  if (!backdrop || !content) return;
+
+  if (!isMenuStockModalOpen) {
+    backdrop.classList.remove('is-open');
+    backdrop.setAttribute('aria-hidden', 'true');
+    return;
+  }
+
+  const unavailableCount = Object.keys(menuAvailability || {}).filter(
+    (k) => menuAvailability[k] && menuAvailability[k].status && menuAvailability[k].status !== 'available'
+  ).length;
+
+  const existingSearch = document.getElementById('kitchen-menu-search-input');
+  const hadFocus = existingSearch && document.activeElement === existingSearch;
+  const listEl = document.getElementById('kitchen-menu-list-body');
+  const scrollPos = listEl ? listEl.scrollTop : 0;
+
+  content.innerHTML = `
+    <div class="kitchen-menu-modal-head">
+      <div>
+        <p class="eyebrow">LIVE STUDENT MENU AVAILABILITY</p>
+        <h2 id="kitchen-menu-title" style="font-size: 20px; margin: 2px 0;">Menu Stock &amp; Pause Controls</h2>
+        <p style="font-size: 12.5px; color: var(--ink-secondary); margin: 2px 0 0;">
+          Pause booking, mark items Out of Stock, or set "Will be available from" time live on the student menu.
+        </p>
+      </div>
+      <button type="button" id="close-menu-stock-btn" class="icon-btn" aria-label="Close menu stock modal">✕</button>
+    </div>
+    <div class="kitchen-menu-modal-tools">
+      <input
+        id="kitchen-menu-search-input"
+        class="text-input"
+        type="search"
+        placeholder="Filter menu item..."
+        value="${escapeHtml(menuStockSearchQuery)}"
+        style="flex: 1 1 200px;"
+      />
+      ${unavailableCount > 0
+        ? `<button type="button" id="reset-all-menu-stock-btn" class="btn btn-secondary btn-sm" ${menuSavingDishIds.has('__all__') ? 'disabled' : ''}>Resume All (${unavailableCount})</button>`
+        : `<span class="kitchen-avail-pill is-available">All ${DISHES.length} Items Available</span>`
+      }
+    </div>
+    <div id="kitchen-menu-list-body" class="kitchen-menu-list">
+      ${renderMenuDishRowsHtml()}
+    </div>
+  `;
+
+  backdrop.classList.add('is-open');
+  backdrop.setAttribute('aria-hidden', 'false');
+
+  const newListEl = document.getElementById('kitchen-menu-list-body');
+  if (newListEl && scrollPos > 0) newListEl.scrollTop = scrollPos;
+  if (hadFocus) {
+    const newSearch = document.getElementById('kitchen-menu-search-input');
+    if (newSearch) {
+      newSearch.focus({ preventScroll: true });
+      const len = newSearch.value.length;
+      if (typeof newSearch.setSelectionRange === 'function') {
+        try {
+          newSearch.setSelectionRange(len, len);
+        } catch { }
+      }
+    }
+  }
+}
+
+// ==========================================
+// User Complaints & Bug Reports Sync & Modals
+// ==========================================
+function subscribeToComplaints() {
+  if (!kitchenDb) return;
+  if (unsubscribeComplaints) {
+    unsubscribeComplaints();
+    unsubscribeComplaints = null;
+  }
+  const q = query(collection(kitchenDb, 'complaints'), orderBy('createdAt', 'desc'));
+  unsubscribeComplaints = onSnapshot(
+    q,
+    (snap) => {
+      complaintsList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      updateHeaderControls();
+      if (isComplaintsModalOpen) renderComplaintsModal();
+    },
+    (err) => {
+      console.warn('Complaints listener warning:', err && err.message ? err.message : err);
+    }
+  );
+}
+
+function subscribeToBugReports() {
+  if (!kitchenDb) return;
+  if (unsubscribeBugReports) {
+    unsubscribeBugReports();
+    unsubscribeBugReports = null;
+  }
+  const q = query(collection(kitchenDb, 'bug_reports'), orderBy('createdAt', 'desc'));
+  unsubscribeBugReports = onSnapshot(
+    q,
+    (snap) => {
+      bugReportsList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      updateHeaderControls();
+      if (isBugsModalOpen) renderBugReportsModal();
+    },
+    (err) => {
+      console.warn('Bug reports listener warning:', err && err.message ? err.message : err);
+    }
+  );
+}
+
+async function updateSupportTicketStatus(collectionName, ticketId, nextStatus) {
+  if (!kitchenDb || !isUnlocked || !ticketId || ticketUpdatingIds.has(ticketId)) return;
+  ticketUpdatingIds.add(ticketId);
+  if (collectionName === 'complaints' && isComplaintsModalOpen) renderComplaintsModal();
+  if (collectionName === 'bug_reports' && isBugsModalOpen) renderBugReportsModal();
+
+  try {
+    await updateDoc(doc(kitchenDb, collectionName, ticketId), {
+      status: nextStatus,
+      resolvedAt: nextStatus === 'Resolved' ? Date.now() : null
+    });
+    showToast(`${ticketId} marked ${nextStatus}`);
+  } catch (err) {
+    console.error(`Failed to update ${collectionName} ticket:`, err);
+    showToast(err && err.message ? err.message : 'Unable to update ticket status.');
+  } finally {
+    ticketUpdatingIds.delete(ticketId);
+    updateHeaderControls();
+    if (collectionName === 'complaints' && isComplaintsModalOpen) renderComplaintsModal();
+    if (collectionName === 'bug_reports' && isBugsModalOpen) renderBugReportsModal();
+  }
+}
+
+function renderTicketsModal({
+  backdropId,
+  contentId,
+  titleId,
+  eyebrow,
+  heading,
+  subtitle,
+  closeBtnId,
+  isOpen,
+  items,
+  filterVal,
+  filterAttr,
+  collectionName,
+  isBug = false
+}) {
+  const backdrop = document.getElementById(backdropId);
+  const content = document.getElementById(contentId);
+  if (!backdrop || !content) return;
+
+  if (!isOpen) {
+    backdrop.classList.remove('is-open');
+    backdrop.setAttribute('aria-hidden', 'true');
+    return;
+  }
+
+  const openCount = items.filter((t) => (t.status || 'Open') !== 'Resolved').length;
+  const resolvedCount = items.filter((t) => t.status === 'Resolved').length;
+  const visible = items.filter((t) => {
+    const status = t.status || 'Open';
+    if (filterVal === 'Open') return status !== 'Resolved';
+    if (filterVal === 'Resolved') return status === 'Resolved';
+    return true;
+  });
+
+  content.innerHTML = `
+    <div class="kitchen-menu-modal-head">
+      <div>
+        <p class="eyebrow">${eyebrow}</p>
+        <h2 id="${titleId}" style="font-size: 20px; margin: 2px 0;">${heading}</h2>
+        <p style="font-size: 12.5px; color: var(--ink-secondary); margin: 2px 0 0;">${subtitle}</p>
+      </div>
+      <button type="button" id="${closeBtnId}" class="icon-btn" aria-label="Close modal">✕</button>
+    </div>
+    <div class="kitchen-menu-modal-tools">
+      ${[
+        { key: 'Open', label: `Open (${openCount})` },
+        { key: 'Resolved', label: `Resolved (${resolvedCount})` },
+        { key: 'All', label: `All (${items.length})` }
+      ]
+        .map(
+          (f) => `
+          <button
+            type="button"
+            class="kitchen-shortcut-btn ${filterVal === f.key ? 'is-espresso' : 'is-subtle'}"
+            ${filterAttr}="${f.key}"
+          >${f.label}</button>
+        `
+        )
+        .join('')}
+    </div>
+    <div class="kitchen-menu-list">
+      ${visible.length === 0
+        ? `<div class="empty-state"><h3>No ${escapeHtml(filterVal.toLowerCase())} ${isBug ? 'bug reports' : 'complaints'}</h3><p>Submissions from the student portal appear here live.</p></div>`
+        : visible
+            .map((t) => {
+              const status = t.status || 'Open';
+              const isResolved = status === 'Resolved';
+              const isBusy = ticketUpdatingIds.has(t.id);
+              const createdStr = formatClock(getOrderCreatedMs(t));
+              const dateStr = t.createdAt
+                ? new Date(Number(t.createdAt) || Date.now()).toLocaleDateString([], { month: 'short', day: 'numeric' })
+                : '';
+              const nextStatus = isResolved ? 'Open' : 'Resolved';
+              return `
+                <article class="kitchen-ticket-card ${isResolved ? 'is-resolved' : ''}">
+                  <div class="kitchen-ticket-head">
+                    <div>
+                      <strong style="font-size: 15px; color: #1B120E;">${escapeHtml(t.name || 'Campus User')}</strong>
+                      <span style="font-size: 12.5px; color: var(--ink-secondary);"> · ${escapeHtml(t.email || 'No email')}</span>
+                      <div style="font-size: 11.5px; color: var(--ink-muted); margin-top: 2px;">
+                        Ticket <code>${escapeHtml(t.id)}</code> · ${isBug ? escapeHtml(t.category || 'Bug') : escapeHtml(t.topic || 'Support')}
+                        ${isBug && (t.page || t.device) ? ` · ${escapeHtml(t.page || '')}${t.device ? ` (${escapeHtml(t.device)})` : ''}` : ''}
+                      </div>
+                    </div>
+                    <span class="status-pill ${isResolved ? 'approved' : 'preparing'}">${escapeHtml(status)}</span>
+                  </div>
+                  <div class="kitchen-ticket-msg">${escapeHtml(isBug ? t.description : t.message)}</div>
+                  <div class="kitchen-ticket-meta">
+                    <span>Submitted ${escapeHtml(dateStr)} ${escapeHtml(createdStr)}</span>
+                    <button
+                      type="button"
+                      class="kitchen-shortcut-btn ${isResolved ? 'is-subtle' : 'is-espresso'}"
+                      data-ticket-collection="${collectionName}"
+                      data-ticket-id="${escapeHtml(t.id)}"
+                      data-ticket-next="${nextStatus}"
+                      ${isBusy ? 'disabled' : ''}
+                    >${isBusy ? 'Saving...' : isResolved ? 'Reopen' : 'Mark Resolved'}</button>
+                  </div>
+                </article>
+              `;
+            })
+            .join('')}
+    </div>
+  `;
+
+  backdrop.classList.add('is-open');
+  backdrop.setAttribute('aria-hidden', 'false');
+}
+
+function renderComplaintsModal() {
+  renderTicketsModal({
+    backdropId: 'kitchen-complaints-backdrop',
+    contentId: 'kitchen-complaints-content',
+    titleId: 'kitchen-complaints-title',
+    eyebrow: 'STUDENT SUPPORT DESK',
+    heading: 'User Complaints & Inquiries',
+    subtitle: 'Submitted from Contact Canteen Support in the Student Portal.',
+    closeBtnId: 'close-complaints-modal-btn',
+    isOpen: isComplaintsModalOpen,
+    items: complaintsList,
+    filterVal: complaintsFilter,
+    filterAttr: 'data-complaints-filter',
+    collectionName: 'complaints',
+    isBug: false
+  });
+}
+
+function renderBugReportsModal() {
+  renderTicketsModal({
+    backdropId: 'kitchen-bugs-backdrop',
+    contentId: 'kitchen-bugs-content',
+    titleId: 'kitchen-bugs-title',
+    eyebrow: 'TECHNICAL DIAGNOSTICS',
+    heading: 'Student Portal Bug Reports',
+    subtitle: 'Submitted directly from the Report Bug option in the Student Portal.',
+    closeBtnId: 'close-bugs-modal-btn',
+    isOpen: isBugsModalOpen,
+    items: bugReportsList,
+    filterVal: bugsFilter,
+    filterAttr: 'data-bugs-filter',
+    collectionName: 'bug_reports',
+    isBug: true
+  });
 }
 
 // ==========================================
@@ -2056,6 +2558,30 @@ function updateHeaderControls() {
   const testAlertBtn = document.getElementById('kitchen-test-alert-btn');
   if (testAlertBtn) testAlertBtn.classList.toggle('hidden', !isUnlocked);
 
+  const menuCtrlBtn = document.getElementById('kitchen-menu-ctrl-btn');
+  if (menuCtrlBtn) {
+    menuCtrlBtn.classList.toggle('hidden', !isUnlocked);
+    const unavailableCount = Object.keys(menuAvailability || {}).filter(
+      (k) => menuAvailability[k] && menuAvailability[k].status && menuAvailability[k].status !== 'available'
+    ).length;
+    menuCtrlBtn.textContent = unavailableCount > 0 ? `Menu Stock (${unavailableCount} Paused)` : 'Menu Stock';
+    menuCtrlBtn.classList.toggle('is-active', unavailableCount > 0);
+  }
+
+  const complaintsBtn = document.getElementById('kitchen-complaints-btn');
+  if (complaintsBtn) {
+    complaintsBtn.classList.toggle('hidden', !isUnlocked);
+    const openComplaints = complaintsList.filter((c) => (c.status || 'Open') !== 'Resolved').length;
+    complaintsBtn.textContent = openComplaints > 0 ? `Complaints (${openComplaints})` : 'Complaints';
+  }
+
+  const bugsBtn = document.getElementById('kitchen-bugs-btn');
+  if (bugsBtn) {
+    bugsBtn.classList.toggle('hidden', !isUnlocked);
+    const openBugs = bugReportsList.filter((b) => (b.status || 'Open') !== 'Resolved').length;
+    bugsBtn.textContent = openBugs > 0 ? `Bug Reports (${openBugs})` : 'Bug Reports';
+  }
+
   const alwaysOnCamBtn = document.getElementById('kitchen-always-on-cam-btn');
   if (alwaysOnCamBtn) {
     alwaysOnCamBtn.classList.toggle('hidden', !isUnlocked);
@@ -2378,11 +2904,105 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  if (e.target.id === 'kitchen-menu-ctrl-btn') {
+    isMenuStockModalOpen = true;
+    renderMenuStockModal();
+    return;
+  }
+
+  if (e.target.id === 'kitchen-complaints-btn') {
+    isComplaintsModalOpen = true;
+    renderComplaintsModal();
+    return;
+  }
+
+  if (
+    e.target.id === 'close-complaints-modal-btn' ||
+    e.target.id === 'kitchen-complaints-backdrop'
+  ) {
+    isComplaintsModalOpen = false;
+    renderComplaintsModal();
+    return;
+  }
+
+  if (e.target.id === 'kitchen-bugs-btn') {
+    isBugsModalOpen = true;
+    renderBugReportsModal();
+    return;
+  }
+
+  if (
+    e.target.id === 'close-bugs-modal-btn' ||
+    e.target.id === 'kitchen-bugs-backdrop'
+  ) {
+    isBugsModalOpen = false;
+    renderBugReportsModal();
+    return;
+  }
+
+  const complaintsFilterBtn = e.target.closest('[data-complaints-filter]');
+  if (complaintsFilterBtn) {
+    complaintsFilter = complaintsFilterBtn.dataset.complaintsFilter || 'Open';
+    renderComplaintsModal();
+    return;
+  }
+
+  const bugsFilterBtn = e.target.closest('[data-bugs-filter]');
+  if (bugsFilterBtn) {
+    bugsFilter = bugsFilterBtn.dataset.bugsFilter || 'Open';
+    renderBugReportsModal();
+    return;
+  }
+
+  const ticketActionBtn = e.target.closest('[data-ticket-collection]');
+  if (ticketActionBtn) {
+    const col = ticketActionBtn.dataset.ticketCollection;
+    const id = ticketActionBtn.dataset.ticketId;
+    const nextStatus = ticketActionBtn.dataset.ticketNext;
+    if (col && id && nextStatus) {
+      await updateSupportTicketStatus(col, id, nextStatus);
+    }
+    return;
+  }
+
+  if (
+    e.target.id === 'close-menu-stock-btn' ||
+    e.target.id === 'kitchen-menu-backdrop'
+  ) {
+    isMenuStockModalOpen = false;
+    renderMenuStockModal();
+    return;
+  }
+
+  if (e.target.id === 'reset-all-menu-stock-btn') {
+    await resetAllDishAvailability();
+    return;
+  }
+
+  const dishStatusBtn = e.target.closest('[data-dish-status]');
+  if (dishStatusBtn) {
+    const dishId = dishStatusBtn.dataset.dishId;
+    const status = dishStatusBtn.dataset.dishStatus;
+    if (dishId && status) {
+      const timeInput = document.getElementById(`dish-avail-time-${dishId}`);
+      const rawTime = timeInput ? timeInput.value : getDefaultTimeValueForDish(dishId);
+      if (status === 'available_from' && !String(rawTime || '').trim()) {
+        showToast('Please select a time first.');
+        return;
+      }
+      await updateDishMenuStatus(dishId, { status, availableFrom: rawTime });
+    }
+    return;
+  }
+
   if (e.target.id === 'kitchen-logout-btn') {
     stopRepeatingLoudAlert();
     activeAlertOrderId = null;
     alertQueue = [];
     refundModalState = null;
+    isMenuStockModalOpen = false;
+    isComplaintsModalOpen = false;
+    isBugsModalOpen = false;
     alwaysOnCameraEnabled = false;
     dockedScanFeedback = null;
     await stopDockedQrCamera();
@@ -2395,8 +3015,22 @@ document.addEventListener('click', async (e) => {
       unsubscribeKitchenSettings();
       unsubscribeKitchenSettings = null;
     }
+    if (unsubscribeMenuAvailability) {
+      unsubscribeMenuAvailability();
+      unsubscribeMenuAvailability = null;
+    }
+    if (unsubscribeComplaints) {
+      unsubscribeComplaints();
+      unsubscribeComplaints = null;
+    }
+    if (unsubscribeBugReports) {
+      unsubscribeBugReports();
+      unsubscribeBugReports = null;
+    }
     isUnlocked = false;
     orders = [];
+    complaintsList = [];
+    bugReportsList = [];
     pinDraft = '';
     pinError = '';
     localStorage.removeItem(KITCHEN_AUTH_FLAG_KEY);
@@ -2405,12 +3039,25 @@ document.addEventListener('click', async (e) => {
     }
     renderNewOrderAlertModal();
     renderRefundModal();
+    renderMenuStockModal();
+    renderComplaintsModal();
+    renderBugReportsModal();
     render();
     showToast('Signed out of Kitchen Portal');
   }
 });
 
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'kitchen-menu-search-input') {
+    menuStockSearchQuery = e.target.value;
+    const listBody = document.getElementById('kitchen-menu-list-body');
+    if (listBody) listBody.innerHTML = renderMenuDishRowsHtml();
+    return;
+  }
+  if (e.target.dataset && e.target.dataset.dishAvailTime) {
+    draftAvailableFromByDish.set(e.target.dataset.dishAvailTime, e.target.value);
+    return;
+  }
   if (e.target.id === 'kitchen-tab-search-input') {
     tabSearchQuery = e.target.value;
     updateActiveTabOrdersGrid();
@@ -2466,6 +3113,9 @@ document.addEventListener('submit', async (e) => {
       pinDraft = '';
       pinError = '';
       subscribeToKitchenSettings();
+      subscribeToMenuAvailability();
+      subscribeToComplaints();
+      subscribeToBugReports();
       subscribeToAllOrders();
       showToast('Kitchen Staff Dashboard unlocked · Audio alerts armed');
     } catch (err) {
@@ -2523,6 +3173,9 @@ if (kitchenAuth) {
         if (tokenResult && (tokenResult.claims.staff || tokenResult.claims.admin)) {
           isUnlocked = true;
           subscribeToKitchenSettings();
+          subscribeToMenuAvailability();
+          subscribeToComplaints();
+          subscribeToBugReports();
           subscribeToAllOrders();
           render();
           return;
@@ -2545,6 +3198,26 @@ if (kitchenAuth) {
         unsubscribeKitchenSettings();
         unsubscribeKitchenSettings = null;
       }
+      if (unsubscribeMenuAvailability) {
+        unsubscribeMenuAvailability();
+        unsubscribeMenuAvailability = null;
+      }
+      if (unsubscribeComplaints) {
+        unsubscribeComplaints();
+        unsubscribeComplaints = null;
+      }
+      if (unsubscribeBugReports) {
+        unsubscribeBugReports();
+        unsubscribeBugReports = null;
+      }
+      complaintsList = [];
+      bugReportsList = [];
+      isMenuStockModalOpen = false;
+      isComplaintsModalOpen = false;
+      isBugsModalOpen = false;
+      renderMenuStockModal();
+      renderComplaintsModal();
+      renderBugReportsModal();
       render();
     }
   });

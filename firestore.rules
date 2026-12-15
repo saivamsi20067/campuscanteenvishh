@@ -86,9 +86,13 @@ service cloud.firestore {
     //   - updatedAt: timestamp (required, recent timestamp on write)
     //
     // Collection: kitchenSettings
-    // Document ID: {settingId} (e.g., "live")
-    // Fields:
+    // Document ID: {settingId} (e.g., "live", "menuAvailability")
+    // Fields (settingId == "live" or documents with approxWaitMinutes):
     //   - approxWaitMinutes: int (required, 1..120)
+    //   - updatedAt: timestamp or int epoch ms (optional)
+    //   - updatedBy: string (optional, 1..128 chars)
+    // Fields (settingId == "menuAvailability"):
+    //   - items: map (required, <= 100 entries)
     //   - updatedAt: timestamp or int epoch ms (optional)
     //   - updatedBy: string (optional, 1..128 chars)
     //
@@ -107,6 +111,34 @@ service cloud.firestore {
     //   - createdAt: timestamp or int epoch ms (optional)
     //   - orderId: string or null (optional, 1..64 chars)
     //   - razorpayOrderId: string or null (optional, 1..128 chars)
+    //
+    // Collection: complaints
+    // Document ID: {complaintId}
+    // Fields:
+    //   - id: string (required, immutable, 1..64 chars)
+    //   - name: string (required, immutable, 1..100 chars)
+    //   - email: string (required, immutable, 2..120 chars)
+    //   - topic: string (required, immutable, 1..100 chars)
+    //   - message: string (required, immutable, 1..1500 chars)
+    //   - status: string (required, 'Open' on create; 'Open' or 'Resolved' on update)
+    //   - uid: string or null (optional, immutable, <= 128 chars; matches request.auth.uid if set on create)
+    //   - createdAt: timestamp or int epoch ms (required, immutable, recent on create)
+    //   - resolvedAt: null, timestamp, or int epoch ms (optional, null/absent on create)
+    //
+    // Collection: bug_reports
+    // Document ID: {bugId}
+    // Fields:
+    //   - id: string (required, immutable, 1..64 chars)
+    //   - name: string (required, immutable, 1..100 chars)
+    //   - email: string (required, immutable, 2..120 chars)
+    //   - category: string (required, immutable, 1..100 chars)
+    //   - page: string or null (optional, immutable, <= 80 chars)
+    //   - device: string or null (optional, immutable, <= 120 chars)
+    //   - description: string (required, immutable, 1..2000 chars)
+    //   - status: string (required, 'Open' on create; 'Open' or 'Resolved' on update)
+    //   - uid: string or null (optional, immutable, <= 128 chars; matches request.auth.uid if set on create)
+    //   - createdAt: timestamp or int epoch ms (required, immutable, recent on create)
+    //   - resolvedAt: null, timestamp, or int epoch ms (optional, null/absent on create)
     //
     // ===============================================================
 
@@ -377,7 +409,12 @@ service cloud.firestore {
         isRecent(data.updatedAt);
     }
 
-    function isValidKitchenSettings(data) {
+    function isValidKitchenSettingsMeta(data) {
+      return (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is int && data.updatedAt > 0)) &&
+        (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128));
+    }
+
+    function isValidKitchenLiveSettings(data) {
       let allowedFields = ['approxWaitMinutes', 'updatedAt', 'updatedBy'];
       let requiredFields = ['approxWaitMinutes'];
       return hasOnlyAllowedFields(allowedFields) &&
@@ -385,8 +422,22 @@ service cloud.firestore {
         data.approxWaitMinutes is int &&
         data.approxWaitMinutes >= 1 &&
         data.approxWaitMinutes <= 120 &&
-        (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is int && data.updatedAt > 0)) &&
-        (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128));
+        isValidKitchenSettingsMeta(data);
+    }
+
+    function isValidKitchenMenuAvailability(data) {
+      let allowedFields = ['items', 'updatedAt', 'updatedBy'];
+      let requiredFields = ['items'];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(requiredFields) &&
+        data.items is map &&
+        data.items.size() <= 100 &&
+        isValidKitchenSettingsMeta(data);
+    }
+
+    function isValidKitchenSettings(data, settingId) {
+      return (settingId == 'menuAvailability' && isValidKitchenMenuAvailability(data)) ||
+        ((settingId == 'live' || (settingId != 'menuAvailability' && 'approxWaitMinutes' in data)) && isValidKitchenLiveSettings(data));
     }
 
     function isValidWalletTransaction(data) {
@@ -412,6 +463,50 @@ service cloud.firestore {
         (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is int && data.createdAt > 0)) &&
         (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 64)) &&
         (!('razorpayOrderId' in data) || data.razorpayOrderId == null || (data.razorpayOrderId is string && data.razorpayOrderId.size() >= 1 && data.razorpayOrderId.size() <= 128));
+    }
+
+    function isValidComplaint(data) {
+      let allowedFields = [
+        'id', 'name', 'email', 'topic', 'message',
+        'status', 'uid', 'createdAt', 'resolvedAt'
+      ];
+      let requiredFields = [
+        'id', 'name', 'email', 'topic', 'message', 'status', 'createdAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(requiredFields) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 64 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.email is string && data.email.size() >= 2 && data.email.size() <= 120 &&
+        data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 100 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 1500 &&
+        data.status in ['Open', 'Resolved'] &&
+        (!('resolvedAt' in data) || data.resolvedAt == null || data.resolvedAt is timestamp || (data.resolvedAt is int && data.resolvedAt > 0)) &&
+        (!('uid' in data) || data.uid == null || (data.uid is string && data.uid.size() <= 128)) &&
+        (data.createdAt is timestamp || (data.createdAt is int && data.createdAt > 0));
+    }
+
+    function isValidBugReport(data) {
+      let allowedFields = [
+        'id', 'name', 'email', 'category', 'page', 'device',
+        'description', 'status', 'uid', 'createdAt', 'resolvedAt'
+      ];
+      let requiredFields = [
+        'id', 'name', 'email', 'category', 'description', 'status', 'createdAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(requiredFields) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 64 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.email is string && data.email.size() >= 2 && data.email.size() <= 120 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 100 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 2000 &&
+        (!('page' in data) || data.page == null || (data.page is string && data.page.size() <= 80)) &&
+        (!('device' in data) || data.device == null || (data.device is string && data.device.size() <= 120)) &&
+        data.status in ['Open', 'Resolved'] &&
+        (!('resolvedAt' in data) || data.resolvedAt == null || data.resolvedAt is timestamp || (data.resolvedAt is int && data.resolvedAt > 0)) &&
+        (!('uid' in data) || data.uid == null || (data.uid is string && data.uid.size() <= 128)) &&
+        (data.createdAt is timestamp || (data.createdAt is int && data.createdAt > 0));
     }
 
     // ===============================================================
@@ -530,12 +625,12 @@ service cloud.firestore {
       allow delete: if isOwner(userId);
     }
 
-    // Live kitchen wait-time settings:
-    // Explicitly public read-only setting (contains no PII) so campus diners see live prep wait estimates;
-    // writes restricted to admin/staff custom claims.
+    // Live kitchen wait-time & menu availability settings:
+    // Explicitly public read-only settings (contain no PII) so campus diners see live prep wait
+    // estimates and item availability; writes restricted to admin/staff custom claims.
     match /kitchenSettings/{settingId} {
       allow read: if true;
-      allow create, update: if isAdminOrStaff() && isValidKitchenSettings(request.resource.data);
+      allow create, update: if isAdminOrStaff() && isValidKitchenSettings(request.resource.data, settingId);
       allow delete: if false;
     }
 
@@ -546,6 +641,47 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (resource.data.uid == request.auth.uid || isAdminOrStaff());
       allow create: if isAdminOrStaff() && isValidWalletTransaction(request.resource.data);
       allow update, delete: if false;
+    }
+
+    // Canteen support complaints:
+    // Anyone (including guests from welcome/footer links) can submit a complaint
+    // with strict schema validation and initial 'Open' status.
+    // Only staff/admin or the authenticated submitter (matching uid) can read;
+    // staff/admin can update status/resolvedAt; only admin can delete.
+    match /complaints/{complaintId} {
+      allow read: if isAdminOrStaff() ||
+        (isAuthenticated() && 'uid' in resource.data && resource.data.uid == request.auth.uid);
+      allow create: if isValidComplaint(request.resource.data) &&
+        request.resource.data.status == 'Open' &&
+        (!('resolvedAt' in request.resource.data) || request.resource.data.resolvedAt == null) &&
+        (!('uid' in request.resource.data) || request.resource.data.uid == null || (isAuthenticated() && request.resource.data.uid == request.auth.uid)) &&
+        isValidTimestampOrEpochMs(request.resource.data.createdAt);
+      allow update: if isAdminOrStaff() &&
+        isValidComplaint(request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolvedAt']) &&
+        request.resource.data.status in ['Open', 'Resolved'] &&
+        (!('resolvedAt' in request.resource.data) || request.resource.data.resolvedAt == null || isValidTimestampOrEpochMs(request.resource.data.resolvedAt));
+      allow delete: if isAdmin();
+    }
+
+    // App bug reports:
+    // Anyone can submit a bug report with strict schema validation and initial 'Open' status.
+    // Only staff/admin or the authenticated submitter (matching uid) can read;
+    // staff/admin can update status/resolvedAt; only admin can delete.
+    match /bug_reports/{bugId} {
+      allow read: if isAdminOrStaff() ||
+        (isAuthenticated() && 'uid' in resource.data && resource.data.uid == request.auth.uid);
+      allow create: if isValidBugReport(request.resource.data) &&
+        request.resource.data.status == 'Open' &&
+        (!('resolvedAt' in request.resource.data) || request.resource.data.resolvedAt == null) &&
+        (!('uid' in request.resource.data) || request.resource.data.uid == null || (isAuthenticated() && request.resource.data.uid == request.auth.uid)) &&
+        isValidTimestampOrEpochMs(request.resource.data.createdAt);
+      allow update: if isAdminOrStaff() &&
+        isValidBugReport(request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolvedAt']) &&
+        request.resource.data.status in ['Open', 'Resolved'] &&
+        (!('resolvedAt' in request.resource.data) || request.resource.data.resolvedAt == null || isValidTimestampOrEpochMs(request.resource.data.resolvedAt));
+      allow delete: if isAdmin();
     }
 
     // Default deny for all other paths and subcollections
