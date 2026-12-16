@@ -468,25 +468,20 @@ function playQrBlockedBuzz() {
   } catch { }
 }
 
-// Unlock audio synchronously on any pointerdown or click anywhere on the page
-document.addEventListener(
-  'pointerdown',
-  () => {
+// Unlock audio safely on touchstart, pointerdown, or click anywhere on the page
+function safeGestureAudioUnlock() {
+  try {
     if (!audioCtx || audioCtx.state !== 'running') {
       unlockAudioContext();
     }
-  },
-  { capture: true, passive: true }
-);
-document.addEventListener(
-  'click',
-  () => {
-    if (!audioCtx || audioCtx.state !== 'running') {
-      unlockAudioContext();
-    }
-  },
-  { capture: true, passive: true }
-);
+  } catch {
+    // Isolate audio unlock errors on mobile Safari/Chrome
+  }
+}
+
+document.addEventListener('touchstart', safeGestureAudioUnlock, { capture: true, passive: true });
+document.addEventListener('pointerdown', safeGestureAudioUnlock, { capture: true, passive: true });
+document.addEventListener('click', safeGestureAudioUnlock, { capture: true, passive: true });
 
 // ==========================================
 // Staff Authentication & Live Settings Sync
@@ -1534,15 +1529,32 @@ async function verifyAndCompleteQrPickup(rawDecodedText) {
 }
 
 async function startQrCameraScanner() {
-  const readerEl = document.getElementById('kitchen-qr-reader');
-  if (!readerEl || typeof window.Html5Qrcode !== 'function') return;
-  await stopQrCamera();
-
   try {
+    const readerEl = document.getElementById('kitchen-qr-reader');
+    if (!readerEl) return;
+    if (typeof window.Html5Qrcode !== 'function') {
+      qrScanFeedback = {
+        type: 'error',
+        title: '✕ Scanner Unavailable',
+        message: 'Camera scanner library failed to load. Type the Token ID below to verify.'
+      };
+      renderQrScannerModal();
+      return;
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      qrScanFeedback = {
+        type: 'error',
+        title: '✕ Camera Unsupported',
+        message: 'Camera access is unavailable on this browser/connection. Use Token ID verification below.'
+      };
+      renderQrScannerModal();
+      return;
+    }
+    await stopQrCamera();
     qrScannerInstance = new window.Html5Qrcode('kitchen-qr-reader');
     await qrScannerInstance.start(
       { facingMode: 'environment' },
-      { fps: 10, qrbox: { width: 220, height: 220 } },
+      { fps: 10, qrbox: { width: 210, height: 210 } },
       (decodedText) => {
         if (!isProcessingScan && isQrScannerOpen) {
           verifyAndCompleteQrPickup(decodedText);
@@ -1551,7 +1563,15 @@ async function startQrCameraScanner() {
       () => { }
     );
   } catch (err) {
-    console.warn('Camera scanner could not auto-start:', err);
+    qrScannerInstance = null;
+    qrScanFeedback = {
+      type: 'error',
+      title: '✕ Camera Permission / Hardware Issue',
+      message:
+        (err && err.message ? err.message : 'Unable to access rear camera.') +
+        ' You can type the Token ID below.'
+    };
+    renderQrScannerModal();
   }
 }
 
@@ -1640,10 +1660,24 @@ async function handleDockedQrDecode(rawDecodedText) {
 }
 
 async function startDockedQrCamera() {
-  const readerEl = document.getElementById('kitchen-docked-qr-reader');
-  if (!readerEl || typeof window.Html5Qrcode !== 'function' || dockedQrInstance) return;
-
   try {
+    const readerEl = document.getElementById('kitchen-docked-qr-reader');
+    if (!readerEl || dockedQrInstance) return;
+    if (
+      typeof window.Html5Qrcode !== 'function' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      dockedQrInstance = null;
+      dockedScanFeedback = {
+        type: 'error',
+        title: '✕ Camera Unavailable',
+        message: 'Rear camera unavailable on this browser. Enter a Token ID below to verify pickup.'
+      };
+      updateDockedScanBanner();
+      return;
+    }
+
     dockedQrInstance = new window.Html5Qrcode('kitchen-docked-qr-reader');
     await dockedQrInstance.start(
       { facingMode: 'environment' },
@@ -1654,12 +1688,13 @@ async function startDockedQrCamera() {
       () => { }
     );
   } catch (err) {
-    console.warn('Docked Always-On QR camera failed to start:', err);
     dockedQrInstance = null;
     dockedScanFeedback = {
       type: 'error',
       title: '✕ Camera Unavailable',
-      message: 'Allow webcam access or enter a Token ID below while camera permissions are granted.'
+      message:
+        (err && err.message ? err.message : 'Allow camera access to scan student QR codes.') +
+        ' Or type a Token ID below.'
     };
     updateDockedScanBanner();
   }
@@ -1718,33 +1753,44 @@ function syncDockedScannerMount() {
   }
 
   if (!isQrScannerOpen && !dockedQrInstance) {
-    startDockedQrCamera();
+    startDockedQrCamera().catch(() => {});
   }
 }
 
 async function openQrScannerModal() {
-  if (dockedQrInstance) {
-    await stopDockedQrCamera();
+  try {
+    if (dockedQrInstance) {
+      await stopDockedQrCamera();
+    }
+    isQrScannerOpen = true;
+    qrScanFeedback = null;
+    renderQrScannerModal();
+    await startQrCameraScanner();
+  } catch {
+    qrScanFeedback = {
+      type: 'error',
+      title: '✕ Scanner Error',
+      message: 'Could not start rear camera. Enter Token ID manually below.'
+    };
+    renderQrScannerModal();
   }
-  isQrScannerOpen = true;
-  qrScanFeedback = null;
-  renderQrScannerModal();
-  startQrCameraScanner();
 }
 
 async function closeQrScannerModal() {
-  isQrScannerOpen = false;
-  qrScanFeedback = null;
-  await stopQrCamera();
-  const backdrop = document.getElementById('kitchen-qr-backdrop');
-  if (backdrop) {
-    backdrop.classList.remove('is-open');
-    backdrop.setAttribute('aria-hidden', 'true');
-  }
-  if (isUnlocked && alwaysOnCameraEnabled) {
-    syncDockedScannerMount();
-    startDockedQrCamera();
-  }
+  try {
+    isQrScannerOpen = false;
+    qrScanFeedback = null;
+    await stopQrCamera();
+    const backdrop = document.getElementById('kitchen-qr-backdrop');
+    if (backdrop) {
+      backdrop.classList.remove('is-open');
+      backdrop.setAttribute('aria-hidden', 'true');
+    }
+    if (isUnlocked && alwaysOnCameraEnabled) {
+      syncDockedScannerMount();
+      startDockedQrCamera().catch(() => {});
+    }
+  } catch { }
 }
 
 // ==========================================
